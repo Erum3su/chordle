@@ -817,24 +817,55 @@ async function readAudio(bvid, page, onProgress, clip){
   const out = new Uint8Array(got); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
   return {bytes:out.buffer, offset:0};
 }
-// Chords for the whole song: the shared cache first, else read the audio and analyse it here.
-async function getChords(bvid, page, cid, note){
+// Chords for the whole song: the shared cache first; else read the audio here and send it to our recognition
+// service (Chord-CNN-LSTM on Hugging Face); if that fails, analyse it in this browser with Essentia.
+const RECOG_URL = 'https://jinwandalaohu666-chordle.hf.space/recognize';
+const RECOG_TIMEOUT_MS = 240000;
+async function cachedChords(bvid, page, cid, v){
   try{
-    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid, v:2})});
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid, v})});
     if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
   }catch(e){}
-  // progress: reading 0–30 %, decoding 30–35 %, analysis 35–100 %
+  return null;
+}
+const offerCache = out => fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
+async function cloudChords(bytes, note){
+  const ctl = new AbortController(), kill = setTimeout(() => ctl.abort(), RECOG_TIMEOUT_MS), t0 = performance.now();
+  // the service gives no progress: creep towards 95 % over about a minute
+  const creep = setInterval(() => note(L('云端识别和弦中（第一次可能要等它启动）…', 'Recognising in the cloud (the first run may wait for it to wake)…'), 0.3 + 0.65 * (1 - Math.exp(-(performance.now() - t0) / 40000))), 500);
+  try{
+    const fd = new FormData(); fd.append('file', new Blob([bytes], {type:'audio/mp4'}), 'audio.m4a');
+    const r = await fetch(RECOG_URL, {method:'POST', body:fd, signal:ctl.signal});
+    if(!r.ok) throw new Error('recog ' + r.status);
+    const j = await r.json();
+    if(!Array.isArray(j.chords) || !j.chords.length) throw new Error('recog empty');
+    return j.chords;
+  }finally{ clearTimeout(kill); clearInterval(creep); }
+}
+async function getChords(bvid, page, cid, note){
+  const hit = await cachedChords(bvid, page, cid, 3);
+  if(hit) return hit;
   note(L('正在读取音频…', 'Reading the audio…'), 0);
   const {bytes} = await readAudio(bvid, page, k => note(L('正在读取音频…', 'Reading the audio…'), k * 0.3), null);
+  try{
+    const chords = await cloudChords(bytes.slice(0), note);
+    const segs = segmentChords(chords, 0, Infinity);
+    const out = {bvid, page, key:guessKey(segs), mode:'major', chords, engine:'cnn-lstm', cached:false};
+    offerCache({...out, v:3});
+    return out;
+  }catch(e){ console.warn('recognition service', e); }
+  const old = await cachedChords(bvid, page, cid, 2);
+  if(old) return old;
+  // fallback: in this browser. progress: decoding 30–35 %, analysis 35–100 %
   note(L('正在解码音频…', 'Decoding the audio…'), 0.3);
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
   const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
   ctx.close && ctx.close();
-  note(L('正在识别和弦（整首，约半分钟）…', 'Working out the chords (whole song, ~30 s)…'), 0.35);
+  note(L('云端没响应，改在浏览器里识别（约半分钟）…', 'The service didn’t answer; recognising in this browser (~30 s)…'), 0.35);
   while(!window.ChordRecog) await new Promise(r => setTimeout(r, 100));
-  const res = await window.ChordRecog.recognize(buf, k => note(L('正在识别和弦（整首，约半分钟）…', 'Working out the chords (whole song, ~30 s)…'), 0.35 + k * 0.65));
+  const res = await window.ChordRecog.recognize(buf, k => note(L('云端没响应，改在浏览器里识别（约半分钟）…', 'The service didn’t answer; recognising in this browser (~30 s)…'), 0.35 + k * 0.65));
   const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, engine:res.engine, cached:false};
-  if(res.engine === 'essentia2') fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:{...out, v:2}})}).catch(() => {});
+  if(res.engine === 'essentia2') offerCache({...out, v:2});
   return out;
 }
 async function transcribe(){
