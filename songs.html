@@ -59,9 +59,13 @@ input[type=text]{font:inherit;padding:6px 10px;border:1px solid var(--line);bord
 #keyHint{font-size:1rem;color:var(--fg);font-weight:500}
 .stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#000}
 .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.stage{--vw:56px;--vh:min(160px,62%)}
 .stage .guard{position:absolute;left:0;right:0;z-index:1}
 .stage .guard.top{top:0;height:22%}
-.stage .guard.bottom{bottom:0;height:22%}
+.stage .guard.bottom{bottom:0;height:22%;right:var(--vw)}
+/* bottom-right corner left open: the player's own volume button and its slider (which pops up above it) */
+.stage .cover{clip-path:polygon(0 0,100% 0,100% calc(100% - var(--vh)),calc(100% - var(--vw)) calc(100% - var(--vh)),calc(100% - var(--vw)) 100%,0 100%)}
+.stage .volhint{position:absolute;right:calc(var(--vw) + 6px);bottom:8px;z-index:3;pointer-events:none;font-size:.75rem;color:#e8eaef;opacity:.75}
 .cover{position:absolute;inset:0;z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
   background:radial-gradient(circle at 50% 45%,#2a2f3a 0,#14161b 70%);color:#e8eaef;text-align:center;padding:12px}
 .disc{width:34%;max-width:200px;aspect-ratio:1;border-radius:50%;background:repeating-radial-gradient(circle,#111 0 2px,#1d1d1f 2px 4px);
@@ -212,6 +216,7 @@ footer{font-size:.75rem;color:var(--muted);text-align:center}
   <section class="panel" id="game" hidden>
     <div class="stage" id="stage">
       <div class="guard top"></div><div class="guard bottom"></div>
+      <div class="volhint" data-t="volHint"></div>
       <div class="cover" id="cover"><div class="disc"><i></i></div><div class="cap" id="cap"></div><div class="bar"><b id="barFill"></b></div></div>
     </div>
     <div class="row" style="justify-content:center">
@@ -224,6 +229,7 @@ footer{font-size:.75rem;color:var(--muted);text-align:center}
     <div class="kbwrap">
       <div class="row" style="justify-content:center">
         <label class="chk"><input type="checkbox" id="sound" checked><span data-t="sound"></span></label>
+        <label class="chk"><span data-t="kbVol"></span><input type="range" id="kbVol" min="0" max="100" value="70" style="width:110px;accent-color:var(--accent)"></label>
         <button type="button" class="btn" id="hearMine" data-t="hearMine"></button>
       </div>
       <div class="kb" id="kb"></div>
@@ -277,6 +283,8 @@ const T = {
   go: ['开局', 'Start this song'],
   saveBank: ['存进题库', 'Save to bank'],
   sound: ['点级数时弹出这个和弦', 'Play the chord when I tap a numeral'],
+  kbVol: ['琴声音量', 'Piano volume'],
+  volHint: ['歌的音量 → 右下角', 'Song volume →'],
   hearMine: ['▶ 弹一遍我的答案', '▶ Play my answer'],
   foot: ['音源来自 B 站嵌入播放器，播放器标题被遮住以免剧透。用级数作答：大写是大三和弦，小写是小三和弦，° 是减三和弦。', 'Audio plays from the embedded Bilibili player, its title covered so it doesn’t give the song away. Answer in Roman numerals: upper case major, lower case minor, ° diminished.'],
 };
@@ -794,9 +802,10 @@ function leave(){
 
 // ---------- keyboard and chord playback (grand piano samples, one every 3 semitones) ----------
 const SAMPLE_MIDI = Array.from({length:21}, (_, i) => 30 + i * 3);
-let AC = null; const SAMPLES = {};
+let AC = null, MASTER = null; const SAMPLES = {};
+const kbVolume = () => { const v = +$('kbVol').value / 100; return v * v * 1.4; };   // squared: the slider feels even
 function audio(){
-  if(!AC){ AC = new (window.AudioContext || window.webkitAudioContext)(); }
+  if(!AC){ AC = new (window.AudioContext || window.webkitAudioContext)(); MASTER = AC.createGain(); MASTER.gain.value = kbVolume(); MASTER.connect(AC.destination); }
   if(AC.state === 'suspended') AC.resume();
   return AC;
 }
@@ -811,7 +820,7 @@ async function note(m, when = 0, dur = 1.4, vol = 0.6){
   const src = ctx.createBufferSource(), g = ctx.createGain(), t = Math.max(ctx.currentTime, when || ctx.currentTime);
   src.buffer = buf; src.playbackRate.value = rate;
   g.gain.setValueAtTime(vol, t); g.gain.setTargetAtTime(0, t + dur, 0.15);
-  src.connect(g).connect(ctx.destination); src.start(t); src.stop(t + dur + 1);
+  src.connect(g).connect(MASTER); src.start(t); src.stop(t + dur + 1);
   const el = $('kb').querySelector(`[data-m="${m}"]`);
   if(el){ setTimeout(() => el.classList.add('on'), Math.max(0, (t - ctx.currentTime) * 1000)); setTimeout(() => el.classList.remove('on'), Math.max(0, (t - ctx.currentTime + dur) * 1000)); }
 }
@@ -961,6 +970,8 @@ $('ansIn').oninput = () => { P.segs = null; checkAnswer(); };
 $('hostPlays').onchange = () => { $('answerBox').hidden = $('hostPlays').checked && !!P.chords; };
 $('go').onclick = go;
 $('saveBank').onclick = saveBank;
+try{ const v = localStorage.getItem('chordle:songsKbVol'); if(v != null) $('kbVol').value = v; }catch(e){}
+$('kbVol').oninput = () => { if(MASTER) MASTER.gain.value = kbVolume(); try{ localStorage.setItem('chordle:songsKbVol', $('kbVol').value); }catch(e){} };
 $('hearMine').onclick = () => playSeq(G.cur.length ? G.cur : (G.tries.length ? G.tries[G.tries.length - 1].seq : []));
 buildKeyboard();
 document.addEventListener('keydown', e => {
