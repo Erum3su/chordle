@@ -818,8 +818,8 @@ async function readAudio(bvid, page, onProgress, clip){
   return {bytes:out.buffer, offset:0};
 }
 // Chords for the whole song: the shared cache first; else read the audio here and send it to our recognition
-// service (Chord-CNN-LSTM on Hugging Face); if that fails, analyse it in this browser with Essentia.
-const RECOG_URL = 'https://jinwandalaohu666-chordle.hf.space/recognize';
+// service (Chord-CNN-LSTM on Cloud Run, see recognizer/); if that fails, analyse it in this browser with Essentia.
+const RECOG_URL = 'https://chordle-recog-591209096952.europe-west1.run.app/recognize';   // recognizer/, on Google Cloud Run
 const RECOG_TIMEOUT_MS = 240000;
 async function cachedChords(bvid, page, cid, v){
   try{
@@ -832,7 +832,7 @@ const offerCache = out => fetch('/api/chords', {method:'POST', headers:{'Content
 async function cloudChords(bytes, note){
   const ctl = new AbortController(), kill = setTimeout(() => ctl.abort(), RECOG_TIMEOUT_MS), t0 = performance.now();
   // the service gives no progress: creep towards 95 % over about a minute
-  const creep = setInterval(() => note(L('云端识别和弦中（第一次可能要等它启动）…', 'Recognising in the cloud (the first run may wait for it to wake)…'), 0.3 + 0.65 * (1 - Math.exp(-(performance.now() - t0) / 40000))), 500);
+  const creep = setInterval(() => note(L('云端识别和弦中（服务刚启动时要多等一会儿）…', 'Recognising in the cloud (the first run may wait for it to wake)…'), 0.3 + 0.65 * (1 - Math.exp(-(performance.now() - t0) / 40000))), 500);
   try{
     const fd = new FormData(); fd.append('file', new Blob([bytes], {type:'audio/mp4'}), 'audio.m4a');
     const r = await fetch(RECOG_URL, {method:'POST', body:fd, signal:ctl.signal});
