@@ -188,13 +188,6 @@ footer{font-size:.75rem;color:var(--muted);text-align:center}
     <div id="chosen" hidden>
       <div class="row"><b id="chTitle"></b><select id="chPage" hidden></select></div>
       <div class="row">
-        <span class="label" data-t="clipL"></span>
-        <input type="text" class="num" id="chStart" value="0:30"> <span class="note" data-t="lenL"></span>
-        <input type="number" class="num" id="chLen" value="15" min="4" max="60">
-        <button type="button" class="btn" id="audition" data-t="audition"></button>
-      </div>
-      <div id="previewBox"></div>
-      <div class="row">
         <button type="button" class="btn" id="transcribe" data-t="transcribe"></button>
         <label class="chk"><input type="checkbox" id="hostPlays"><span data-t="hostPlays"></span></label>
       </div>
@@ -284,9 +277,6 @@ const T = {
   pickL: ['出题', 'Pick'],
   search: ['搜 B 站', 'Search Bilibili'],
   random: ['题库随机一首', 'Random from bank'],
-  clipL: ['片段', 'Clip'],
-  lenL: ['从这里开始，长度（秒）', 'start, length (s)'],
-  audition: ['试听', 'Preview'],
   transcribe: ['扒和弦', 'Get chords'],
   hostPlays: ['我也要猜（不看答案直接开局）', 'I’m playing too (start without seeing the answer)'],
   keyL: ['调', 'Key'],
@@ -423,7 +413,6 @@ function soloRoom(){
 // Every player reads the song's DASH video and audio straight from Bilibili's CDN (the server only looks up
 // the signed addresses) and joins them with Media Source Extensions into our own <video>. That gives exact
 // playback time, so the chord strip below follows the music and can be dragged to scrub.
-// The audition in the host's picker still uses the embedded Bilibili player.
 function playerUrl(c, start, auto){
   const q = new URLSearchParams({bvid:c.bvid, p:String(c.page || 1), t:String(Math.max(0, Math.floor(start))), autoplay:auto ? '1' : '0', danmaku:'0', high_quality:'1'});
   return 'https://player.bilibili.com/player.html?' + q;
@@ -434,7 +423,7 @@ function makeFrame(src){
   return f;
 }
 const video = $('video');
-const CL = {token:0, key:'', ready:false, start:0, end:0, url:null, blocks:[], curI:-1};
+const CL = {token:0, key:'', cells:false, ready:false, start:0, end:0, url:null, blocks:[], curI:-1};
 function setLoading(text, k, retry){
   $('loading').hidden = text == null;
   if(text == null) return;
@@ -534,8 +523,11 @@ video.addEventListener('playing', () => { if(G.phase === 'play' && !G.t0) G.t0 =
 function buildStrip(){
   const q = G.q, lane = $('lane'); lane.innerHTML = ''; CL.blocks = []; CL.curI = -1;
   if(!q) return;
-  const len = q.end - q.start, n = q.n;
-  const ts = Array.isArray(q.times) && q.times.length === n ? q.times.map(Number) : Array.from({length:n}, (_, i) => i * len / n);
+  const len = q.end - q.start;
+  // whole-song cells when the host has them, else one cell per answer chord spread over the clip
+  CL.cells = Array.isArray(q.cells) && q.cells.length > 0;
+  const ts = CL.cells ? q.cells.map(x => x / 10) : Array.isArray(q.times) && q.times.length === q.n ? q.times.map(Number) : Array.from({length:q.n}, (_, i) => i * len / q.n);
+  const n = ts.length;
   lane.style.width = (len * PX_PER_S) + 'px';
   for(let i = 0; i < n; i++){
     const t0 = Math.max(0, Math.min(len, ts[i] || 0)), t1 = i + 1 < n ? Math.max(t0, Math.min(len, ts[i + 1])) : len;
@@ -546,11 +538,14 @@ function buildStrip(){
   }
   labelStrip();
 }
+// While guessing a cell shows ? (or, without whole-song cells, your own pick); after the reveal the real chord.
 function labelStrip(){
   const s = G.phase === 'reveal' ? G.song : null, key = s ? s.key : '';
+  const real = s ? (CL.cells ? s.cellRn : s.progression) : null;
   CL.blocks.forEach((x, i) => {
     const b = x.el.firstChild, sm = x.el.lastChild;
-    if(s && s.progression && s.progression[i]){ b.textContent = chordName(key, s.progression[i]); sm.textContent = show(s.progression[i]); x.el.className = 'blk'; }
+    if(real && real[i]){ b.textContent = chordName(key, real[i]); sm.textContent = show(real[i]); x.el.className = 'blk'; }
+    else if(CL.cells){ b.textContent = '?'; sm.textContent = ''; x.el.className = 'blk q'; }
     else {
       const g = G.cur[i] || (G.tries.length && G.done ? G.tries[G.tries.length - 1].seq[i] : '');
       b.textContent = g ? show(g) : '?'; sm.textContent = L(`第 ${i + 1} 个`, `#${i + 1}`); x.el.className = 'blk ' + (g ? 'g' : 'q');
@@ -570,7 +565,7 @@ function tick(){
   if(i !== CL.curI){
     if(CL.blocks[CL.curI]) CL.blocks[CL.curI].el.classList.remove('on');
     CL.curI = i; if(CL.blocks[i]) CL.blocks[i].el.classList.add('on');
-    document.querySelectorAll('#slots .slot').forEach((d, k) => d.classList.toggle('play', k === i));
+    document.querySelectorAll('#slots .slot').forEach((d, k) => d.classList.toggle('play', !CL.cells && k === i));
   }
   $('play').textContent = video.paused ? '▶' : '❚❚';
 }
@@ -630,8 +625,8 @@ async function hostStart(song, dj){
   const hashes = await Promise.all(answers(song).map(a => sha(salt + '|' + seqKey(a))));
   G.song = song; G.dj = !!dj; G.hostT0 = performance.now();
   const n = song.progression.length, len = song.end - song.start;
-  const times = Array.isArray(song.times) && song.times.length === n ? song.times : Array.from({length:n}, (_, i) => +(i * len / n).toFixed(2));
-  startRound(G.round + 1, {bvid:song.bvid, page:song.page || 1, start:song.start, end:song.end, key:song.key, mode:song.mode, n, times, salt, hashes});
+  const times = Array.from({length:n}, (_, i) => +(i * len / n).toFixed(2));
+  startRound(G.round + 1, {bvid:song.bvid, page:song.page || 1, start:song.start, end:song.end, key:song.key, mode:song.mode, n, times, cells:Array.isArray(song.cells) ? song.cells : null, salt, hashes});
 }
 async function submit(){
   if(G.phase !== 'play' || G.done || !G.q || G.cur.length !== G.q.n) return;
@@ -712,7 +707,7 @@ async function doSearch(){
 async function choose(v){
   P.video = {bvid:v.bvid, title:v.title, author:v.author, duration:v.duration, pages:[{page:1, duration:v.duration}]};
   P.chords = null; $('answerBox').hidden = true; $('ansIn').value = ''; $('goNote').textContent = '';
-  $('chosen').hidden = false; $('chTitle').textContent = v.title; $('chPage').hidden = true; $('previewBox').innerHTML = '';
+  $('chosen').hidden = false; $('chTitle').textContent = v.title; $('chPage').hidden = true;
   try{
     const r = await fetch('/api/bili?bvid=' + v.bvid);
     if(r.ok){
@@ -724,15 +719,32 @@ async function choose(v){
   }catch(e){}
   render();
 }
+// The whole song (of the chosen part) is played and analysed.
 function clipBounds(){
-  const start = parseTime($('chStart').value), len = Math.max(4, Math.min(60, Number($('chLen').value) || 15));
-  return isNaN(start) || start < 0 ? null : {start, end:start + len};
+  const page = +$('chPage').value || 1, p = P.video && (P.video.pages.find(x => x.page === page) || P.video.pages[0]);
+  const end = (p && p.duration) || (P.video && P.video.duration) || (P.chords && P.chords.chords && P.chords.chords.length ? P.chords.chords[P.chords.chords.length - 1][1] : 0);
+  return end > 0 ? {start:0, end} : null;
 }
-function audition(){
-  const b = clipBounds(); if(!P.video || !b) return;
-  const box = $('previewBox'); box.innerHTML = '';
-  const f = makeFrame(playerUrl({bvid:P.video.bvid, page:+$('chPage').value || 1}, b.start, true)); f.className = 'preview';
-  box.appendChild(f);
+// The progression the song keeps coming back to: the most frequent run of 2–8 chords (runs that are just a
+// shorter run repeated don't count), weighted towards longer runs; ties go to the one heard first.
+function mainLoop(seq){
+  let best = null;
+  for(let L = 2; L <= 8; L++){
+    const seen = new Map();
+    for(let i = 0; i + L <= seq.length; i++){
+      const g = seq.slice(i, i + L);
+      let periodic = false;
+      for(let q = 1; q < L && !periodic; q++) if(L % q === 0 && g.every((x, k) => x === g[k % q])) periodic = true;
+      if(periodic || new Set(g).size < 2) continue;
+      const k = g.join(' '), o = seen.get(k) || {n:0, at:i}; o.n++; seen.set(k, o);
+    }
+    for(const [k, o] of seen){
+      if(o.n < 2) continue;
+      const sc = o.n * Math.pow(L, 0.8);
+      if(!best || sc > best.sc + 1e-9 || (Math.abs(sc - best.sc) < 1e-9 && o.at < best.at)) best = {k, sc, at:o.at};
+    }
+  }
+  return best ? best.k.split(' ') : seq.slice(0, Math.min(4, seq.length));
 }
 // The audio is only read into memory for the analysis, never saved: straight from Bilibili's CDN
 // (the server just looks up the addresses), or through /api/audio if the CDN refuses this browser.
@@ -805,24 +817,24 @@ async function readAudio(bvid, page, onProgress, clip){
   const out = new Uint8Array(got); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
   return {bytes:out.buffer, offset:0};
 }
-// Chords for the chosen clip only (with a little margin): the shared cache first, else read and analyse that stretch.
-async function getChords(bvid, page, cid, clip, note){
+// Chords for the whole song: the shared cache first, else read the audio and analyse it here.
+async function getChords(bvid, page, cid, note){
   try{
-    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid, start:clip.start, end:clip.end})});
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid, v:2})});
     if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
   }catch(e){}
-  // progress: reading 0–45 %, decoding 45–50 %, analysis 50–100 %
+  // progress: reading 0–30 %, decoding 30–35 %, analysis 35–100 %
   note(L('正在读取音频…', 'Reading the audio…'), 0);
-  const {bytes, offset} = await readAudio(bvid, page, k => note(L('正在读取音频…', 'Reading the audio…'), k * 0.45), clip);
-  note(L('正在解码音频…', 'Decoding the audio…'), 0.45);
+  const {bytes} = await readAudio(bvid, page, k => note(L('正在读取音频…', 'Reading the audio…'), k * 0.3), null);
+  note(L('正在解码音频…', 'Decoding the audio…'), 0.3);
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
   const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
   ctx.close && ctx.close();
-  note(L('正在识别和弦…', 'Working out the chords…'), 0.5);
-  const res = await window.ChordRecog.recognize(buf, k => note(L('正在识别和弦…', 'Working out the chords…'), 0.5 + k * 0.5));
-  const chords = res.chords.map(([a, b, l]) => [+(a + offset).toFixed(2), +(b + offset).toFixed(2), l]);
-  const out = {bvid, page, start:clip.start, end:clip.end, key:res.key, mode:res.mode, chords, engine:res.engine, cached:false};
-  fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
+  note(L('正在识别和弦（整首，约半分钟）…', 'Working out the chords (whole song, ~30 s)…'), 0.35);
+  while(!window.ChordRecog) await new Promise(r => setTimeout(r, 100));
+  const res = await window.ChordRecog.recognize(buf, k => note(L('正在识别和弦（整首，约半分钟）…', 'Working out the chords (whole song, ~30 s)…'), 0.35 + k * 0.65));
+  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, engine:res.engine, cached:false};
+  if(res.engine === 'essentia2') fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:{...out, v:2}})}).catch(() => {});
   return out;
 }
 async function transcribe(){
@@ -837,9 +849,7 @@ async function transcribe(){
   if(window.ChordRecog && window.ChordRecog.preload) window.ChordRecog.preload();
   $('transcribe').disabled = true;
   try{
-    const clip = clipBounds();
-    if(!clip) throw new Error('bounds');
-    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, clip, note);
+    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, note);
     note(P.chords.cached ? L('（用的是缓存结果）识别不一定准，开局前请核对。', '(from cache) Recognition can be off; check before starting.') : L('识别不一定准，开局前请核对。', 'Recognition can be off; check before starting.'));
   }catch(e){
     P.chords = null;
@@ -849,17 +859,15 @@ async function transcribe(){
   $('tProg').hidden = true;
   fillAnswer(true);
 }
-// Turn the recognised chords for the chosen clip into numerals (key from the recogniser, else a guess).
+// Turn the recognised chords into numerals (key from the recogniser, else a guess); the answer is the main loop.
 function fillAnswer(fromChords){
   const b = clipBounds();
   if(fromChords && P.chords && b){
-    const segs = segmentChords(P.chords.chords || [], b.start, b.end);
-    P.key = P.chords.key || guessKey(segs); P.mode = P.chords.mode || 'major';
+    P.segs = segmentChords(P.chords.chords || [], 0, b.end);
+    P.key = P.chords.key || guessKey(P.segs); P.mode = P.chords.mode || 'major';
     $('keySel').value = P.key; $('modeSel').value = P.mode;
-    P.segs = segs;
-    $('ansIn').value = segs.map(c => toNumeral(c, pcOf(P.key))).join(' - ');
   } else if(fromChords) P.segs = null;
-  if(P.segs && !fromChords) $('ansIn').value = P.segs.map(c => toNumeral(c, pcOf($('keySel').value))).join(' - ');
+  if(P.segs && P.segs.length) $('ansIn').value = mainLoop(P.segs.map(c => toNumeral(c, pcOf($('keySel').value)))).join(' - ');
   $('answerBox').hidden = $('hostPlays').checked && !!P.chords;
   checkAnswer();
 }
@@ -881,7 +889,12 @@ function go(){
   const song = {id:`${P.video.bvid}-${b.start}`, bvid:P.video.bvid, page:+$('chPage').value || 1, start:b.start, end:b.end,
     key:$('keySel').value, mode:$('modeSel').value, progression:seq, accept:[], title:P.video.title, artist:P.video.author,
     verified:!$('hostPlays').checked, source:'live'};
-  if(P.segs && P.segs.length === seq.length) song.times = P.segs.map((c, i) => +Math.max(0, i ? c.t0 - b.start : 0).toFixed(2));
+  // the whole song's chords, for the strip under the video (at most 200 cells, times in tenths of a second)
+  if(P.segs && P.segs.length){
+    let cs = P.segs.map(c => ({t:c.t0, rn:toNumeral(c, pcOf(song.key))}));
+    while(cs.length > 200){ let k = 1, m = Infinity; for(let i = 1; i < cs.length; i++){ const d = (cs[i + 1] ? cs[i + 1].t : b.end) - cs[i].t; if(d < m){ m = d; k = i; } } cs.splice(k, 1); }
+    song.cells = cs.map(c => Math.round(c.t * 10)); song.cellRn = cs.map(c => c.rn);
+  }
   hostStart(song, !$('hostPlays').checked || G.solo ? !$('hostPlays').checked && !G.solo : false);
 }
 function randomFromBank(){
@@ -1044,7 +1057,7 @@ function render(){
   const slots = $('slots'); slots.innerHTML = '';
   for(let i = 0; i < n; i++){
     const d = document.createElement('div');
-    d.className = 'slot' + (G.cur[i] ? ' f' : '') + (canEdit && i === G.cur.length ? ' cur' : '') + (i === CL.curI ? ' play' : '');
+    d.className = 'slot' + (G.cur[i] ? ' f' : '') + (canEdit && i === G.cur.length ? ' cur' : '') + (!CL.cells && i === CL.curI ? ' play' : '');
     d.textContent = G.cur[i] ? show(G.cur[i]) : ''; slots.appendChild(d);
   }
   [['pal', MAIN], ['palExt', EXT]].forEach(([id, list]) => {
@@ -1117,20 +1130,10 @@ $('submit').onclick = submit;
 $('search').onclick = doSearch;
 $('q').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); doSearch(); } });
 $('random').onclick = randomFromBank;
-$('audition').onclick = audition;
 $('transcribe').onclick = transcribe;
-// The chords cover only the clip that was analysed; a different clip needs another pass.
-$('chStart').onchange = $('chLen').onchange = () => {
-  const b = clipBounds();
-  if(!P.chords || !b) return;
-  if(P.chords.start != null && (b.start < P.chords.start - 0.5 || b.end > P.chords.end + 0.5)){
-    P.chords = null; P.segs = null; $('ansIn').value = ''; $('answerBox').hidden = true;
-    $('goNote').textContent = L('片段改了，请重新“扒和弦”。', 'The clip changed. Press “Get chords” again.');
-  } else fillAnswer(true);
-};
 $('chPage').onchange = () => { P.chords = null; $('ansIn').value = ''; $('answerBox').hidden = true; };
 $('keySel').onchange = $('modeSel').onchange = () => fillAnswer(false);
-$('ansIn').oninput = () => { P.segs = null; checkAnswer(); };
+$('ansIn').oninput = () => checkAnswer();
 $('hostPlays').onchange = () => { $('answerBox').hidden = $('hostPlays').checked && !!P.chords; };
 $('go').onclick = go;
 $('saveBank').onclick = saveBank;
