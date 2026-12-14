@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>看和弦 · Chordle</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#9e2236">
+<meta name="description" content="搜一首歌，边看视频边看同步滚动的和弦进行，可以随意拖动进度。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@500;700&display=swap">
+<script src="/chord-recog.js" defer></script>
+<style>
+:root{
+  --bg:#eceef2; --panel:#f8f9fb; --fg:#1b1e26; --muted:#646a78; --line:#d4d8e0;
+  --accent:#9e2236; --accent-fg:#ffffff; --sel:#2f6bd8;
+  --display:"Noto Serif SC","Songti SC",Georgia,serif;
+  --body:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#121419; --panel:#1b1e25; --fg:#e8eaef; --muted:#9aa0ad; --line:#2d313b;
+  --accent:#e05a70; --accent-fg:#1a0b0f; --sel:#5b93f0; color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.55;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.wrap{max-width:900px;margin:0 auto;padding:18px 16px 32px;display:flex;flex-direction:column;gap:14px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-family:var(--display);font-weight:900;font-size:2rem;margin:0;line-height:1.1}
+h1 small{display:block;font-family:var(--body);font-weight:500;font-size:.8rem;color:var(--muted);letter-spacing:.12em;margin-top:4px}
+.hbtns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.hbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:8px;padding:5px 12px;font:inherit;font-size:.85rem;font-weight:500;cursor:pointer;text-decoration:none}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.note{font-size:.82rem;color:var(--muted)}
+.note.bad{color:#d0453f}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:8px;padding:8px 16px;font:inherit;font-weight:500;cursor:pointer}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+input[type=text]{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);flex:1;min-width:10em}
+.results{display:flex;flex-direction:column;gap:4px;max-height:320px;overflow:auto}
+.res{display:flex;gap:10px;align-items:center;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 8px;font:inherit;text-align:left;cursor:pointer}
+.res:hover{border-color:var(--sel)}
+.res img{width:80px;aspect-ratio:16/10;object-fit:cover;border-radius:4px;flex:none;background:var(--line)}
+.res b{font-weight:500;font-size:.9rem;display:block}
+.res small{color:var(--muted);font-size:.75rem}
+
+/* player */
+.player{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9}
+.player video{width:100%;height:100%;display:block;background:#000}
+.loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#e8eaef;background:rgba(10,11,14,.82)}
+.pbar{width:60%;max-width:360px;height:6px;border-radius:3px;background:rgba(255,255,255,.15);overflow:hidden}
+.pbar b{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
+.ctrls{display:flex;align-items:center;gap:10px}
+.play{width:42px;height:42px;border-radius:50%;border:0;background:var(--fg);color:var(--bg);font-size:1.05rem;cursor:pointer;flex:none}
+.time{font-family:var(--mono);font-size:.8rem;color:var(--muted);min-width:7.5em;text-align:right}
+input[type=range].seek{flex:1;accent-color:var(--accent);height:24px}
+
+/* chords */
+.now{display:flex;align-items:baseline;justify-content:center;gap:22px;flex-wrap:wrap;padding:4px 0}
+.now .cur{font-family:var(--display);font-weight:900;font-size:3.4rem;line-height:1;min-width:2.2em;text-align:center}
+.now .cur small{display:block;font-family:var(--body);font-size:.95rem;font-weight:500;color:var(--muted);margin-top:6px}
+.now .next{font-family:var(--display);font-weight:900;font-size:1.6rem;color:var(--muted)}
+.now .next small{display:block;font-family:var(--body);font-size:.75rem;font-weight:500;letter-spacing:.1em}
+.strip{position:relative;height:78px;overflow:hidden;border-radius:10px;background:var(--bg);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.strip.drag{cursor:grabbing}
+.lane{position:absolute;top:10px;bottom:10px;left:0;will-change:transform}
+.blk{position:absolute;top:0;bottom:0;border-radius:7px;background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column;justify-content:center;padding:0 8px;overflow:hidden;white-space:nowrap}
+.blk b{font-family:var(--display);font-weight:900;font-size:1.05rem}
+.blk i{font-style:normal;font-size:.72rem;color:var(--muted)}
+.blk.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.blk.on i{color:var(--accent-fg);opacity:.8}
+.blk.nc{opacity:.35}
+.head{position:absolute;top:0;bottom:0;left:50%;width:2px;background:var(--sel);z-index:2;pointer-events:none}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--fg);padding:5px 12px;font:inherit;font-size:.85rem;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.keyl{font-weight:700}
+footer{font-size:.75rem;color:var(--muted);text-align:center}
+@media (max-width:520px){.now .cur{font-size:2.6rem}h1{font-size:1.6rem}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span data-t="title"></span><small data-t="sub"></small></h1>
+    <div class="hbtns">
+      <button type="button" class="hbtn" id="langBtn"></button>
+      <a class="hbtn" href="/songs.html" data-t="toGame"></a>
+      <a class="hbtn" href="/" data-t="back"></a>
+    </div>
+  </header>
+
+  <section class="panel">
+    <div class="row">
+      <input type="text" id="q" autocomplete="off">
+      <button type="button" class="btn primary" id="search" data-t="search"></button>
+    </div>
+    <div class="note" id="searchNote"></div>
+    <div class="results" id="results"></div>
+  </section>
+
+  <section class="panel" id="view" hidden>
+    <div class="row" style="justify-content:space-between">
+      <b id="vTitle"></b>
+      <span class="note" id="vKey"></span>
+    </div>
+    <div class="player">
+      <video id="video" playsinline preload="auto"></video>
+      <div class="loading" id="loading"><span id="loadLbl"></span><div class="pbar"><b id="loadFill"></b></div></div>
+    </div>
+    <div class="ctrls">
+      <button type="button" class="play" id="play" disabled>▶</button>
+      <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" disabled>
+      <span class="time" id="time">0:00 / 0:00</span>
+    </div>
+    <div class="now">
+      <div class="cur" id="cur">–<small></small></div>
+      <div class="next" id="next"></div>
+    </div>
+    <div class="strip" id="strip"><div class="lane" id="lane"></div><div class="head"></div></div>
+    <div class="row" style="justify-content:space-between">
+      <div class="seg" id="labelSeg">
+        <button type="button" data-v="name" data-t="byName"></button>
+        <button type="button" data-v="rn" data-t="byRn"></button>
+        <button type="button" data-v="both" data-t="byBoth"></button>
+      </div>
+      <span class="note" id="chordNote"></span>
+    </div>
+  </section>
+
+  <footer data-t="foot"></footer>
+</div>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+let LANG = (() => { try{ const v = localStorage.getItem('chordle:lang'); if(v === 'zh' || v === 'en') return v; }catch(e){} return /^zh/i.test(navigator.language || '') ? 'zh' : 'en'; })();
+const L = (zh, en) => LANG === 'en' ? en : zh;
+const T = {
+  title: ['看和弦', 'Chord Viewer'],
+  sub: ['搜一首歌，边看视频边看同步的和弦', 'Pick a song, watch it with synced chords'],
+  back: ['← 回 Chordle', '← Chordle'],
+  toGame: ['听歌猜和弦 ↗', 'Name That Progression ↗'],
+  search: ['搜 B 站', 'Search Bilibili'],
+  byName: ['和弦名', 'Names'],
+  byRn: ['级数', 'Numerals'],
+  byBoth: ['都显示', 'Both'],
+  foot: ['视频和音频来自 B 站，只在你的浏览器内存里播放和分析，不保存。和弦由 Essentia.js 自动识别，只分大三和小三和弦，不一定准。拖动下面的和弦条或进度条可以跳到任意位置。',
+         'Video and audio come from Bilibili and are only played and analysed in your browser’s memory, never saved. Chords are recognised automatically with Essentia.js (major and minor triads only) and can be off. Drag the chord strip or the slider to jump anywhere.'],
+};
+
+// ---------- chord names ----------
+const NOTES_S = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'], NOTES_F = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+const FLAT_KEYS = new Set(['F','Bb','Eb','Ab','Db','Gb']);
+const ROMAN = ['I','bII','II','bIII','III','IV','#IV','V','bVI','VI','bVII','VII'];
+const pcOf = n => { const a = NOTES_S.indexOf(n); return a >= 0 ? a : NOTES_F.indexOf(n); };
+function parseChord(label){
+  const m = /^([A-G])([b#]?)(?::)?([^/]*)/.exec(String(label || '').trim());
+  if(!m) return null;
+  const pc = (NOTES_S.indexOf(m[1]) + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12, t = m[3];
+  const q = /dim|°|^o/.test(t) ? 'dim' : /aug|\+/.test(t) ? 'aug' : /^(min|m(?!aj))/.test(t) ? 'min' : 'maj';
+  return {pc, q};
+}
+const nameOf = (c, key) => (FLAT_KEYS.has(key) ? NOTES_F : NOTES_S)[c.pc] + (c.q === 'min' ? 'm' : c.q === 'dim' ? 'dim' : c.q === 'aug' ? 'aug' : '');
+function numeral(c, key){
+  const r = ROMAN[(c.pc - pcOf(key) + 12) % 12], acc = /^[b#]/.test(r) ? r[0] : '', base = acc ? r.slice(1) : r;
+  const s = c.q === 'min' ? acc + base.toLowerCase() : c.q === 'dim' ? acc + base.toLowerCase() + '°' : c.q === 'aug' ? acc + base + '+' : acc + base;
+  return s.replace(/^b/, '♭').replace(/^#/, '♯');
+}
+const mmss = s => (s = Math.max(0, s || 0), Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'));
+
+// ---------- state ----------
+const S = {video:null, chords:[], key:'C', label:'both', dur:0, token:0, url:null};
+try{ const v = localStorage.getItem('chordle:viewLabel'); if(['name','rn','both'].includes(v)) S.label = v; }catch(e){}
+const PX_PER_S = 70;
+
+// ---------- search ----------
+async function doSearch(){
+  const q = $('q').value.trim(); if(!q) return;
+  $('searchNote').textContent = L('搜索中…', 'Searching…'); $('results').innerHTML = '';
+  try{
+    const r = await fetch('/api/bili?q=' + encodeURIComponent(q));
+    if(!r.ok) throw 0;
+    const {results} = await r.json();
+    $('searchNote').textContent = results.length ? '' : L('没搜到。', 'Nothing found.');
+    results.forEach(v => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'res';
+      const img = document.createElement('img'); img.src = v.pic + '@160w_100h_1c.webp'; img.alt = ''; img.referrerPolicy = 'no-referrer'; img.loading = 'lazy';
+      const t = document.createElement('div'); const tb = document.createElement('b'); tb.textContent = v.title;
+      const sm = document.createElement('small'); sm.textContent = `${v.author} · ${mmss(v.duration)}`; t.append(tb, sm);
+      b.append(img, t); b.onclick = () => open(v);
+      $('results').appendChild(b);
+    });
+  }catch(e){ $('searchNote').textContent = L('搜索失败。', 'Search failed.'); $('searchNote').className = 'note bad'; }
+}
+
+// ---------- loading media ----------
+// Bilibili's CDN only serves bounded byte ranges; read in 4 MB pieces, reporting bytes as they arrive.
+async function rangedGet(u, onBytes){
+  const CH = 4 << 20, parts = []; let pos = 0, total = Infinity;
+  while(pos < total && pos < 96 << 20){
+    const a = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit', headers:{Range:`bytes=${pos}-${pos + CH - 1}`}});
+    if(a.status !== 206 && a.status !== 200) throw new Error('cdn ' + a.status);
+    const m = /\/(\d+)$/.exec(a.headers.get('content-range') || '');
+    if(m && total === Infinity && onBytes) onBytes(0, +m[1]);
+    const rd = a.body && a.body.getReader ? a.body.getReader() : null;
+    if(rd){ for(;;){ const {done, value} = await rd.read(); if(done) break; parts.push(value); pos += value.length; if(onBytes) onBytes(pos, m ? +m[1] : 0); } }
+    else { const b = new Uint8Array(await a.arrayBuffer()); parts.push(b); pos += b.length; }
+    total = a.status === 200 ? pos : m ? +m[1] : pos;
+    if(!pos) break;
+  }
+  const out = new Uint8Array(pos); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
+  return out.buffer;
+}
+async function firstOf(urls, onBytes){
+  let err;
+  for(const u of urls || []){ try{ return await rangedGet(u, onBytes); }catch(e){ err = e; } }
+  throw err || new Error('no url');
+}
+function setLoading(text, k){
+  $('loading').hidden = text == null;
+  if(text != null){ $('loadLbl').textContent = text; $('loadFill').style.width = Math.round((k || 0) * 100) + '%'; }
+}
+// Video and audio arrive as two fragmented-MP4 streams; Media Source Extensions join them into one <video>
+// that we fully control (play, pause, seek, exact current time).
+async function attachMedia(video, vbuf, vcodec, abuf, acodec){
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  const vmime = `video/mp4; codecs="${vcodec}"`, amime = `audio/mp4; codecs="${acodec}"`;
+  if(vbuf && MS && MS.isTypeSupported(vmime) && MS.isTypeSupported(amime)){
+    const ms = new MS();
+    if(window.ManagedMediaSource) video.disableRemotePlayback = true;
+    S.url = URL.createObjectURL(ms); video.src = S.url;
+    await new Promise(r => ms.addEventListener('sourceopen', r, {once:true}));
+    const sv = ms.addSourceBuffer(vmime), sa = ms.addSourceBuffer(amime);
+    const put = (sb, b) => new Promise((ok, no) => { sb.addEventListener('updateend', ok, {once:true}); sb.addEventListener('error', no, {once:true}); sb.appendBuffer(b); });
+    await put(sv, vbuf); await put(sa, abuf);
+    ms.endOfStream();
+    return 'video';
+  }
+  // no MSE: audio only, with the cover as poster
+  S.url = URL.createObjectURL(new Blob([abuf], {type:'audio/mp4'})); video.src = S.url;
+  return 'audio';
+}
+async function open(v){
+  const token = ++S.token;
+  video.pause(); if(S.url){ URL.revokeObjectURL(S.url); S.url = null; } video.removeAttribute('src'); video.load();
+  S.video = v; S.chords = []; S.dur = v.duration || 0;
+  $('view').hidden = false; $('vTitle').textContent = v.title; $('vKey').textContent = ''; $('chordNote').textContent = '';
+  $('play').disabled = $('seek').disabled = true; $('lane').innerHTML = ''; video.poster = v.pic ? v.pic + '@640w_360h_1c.webp' : '';
+  $('view').scrollIntoView({behavior:'smooth', block:'start'});
+  if(window.ChordRecog && window.ChordRecog.preload) window.ChordRecog.preload();
+  setLoading(L('正在查找音视频…', 'Looking up the streams…'), 0);
+  try{
+    const r = await fetch(`/api/audio?bvid=${v.bvid}&page=1&urls=1&video=1`);
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error === 'too_long' ? 'too_long' : 'lookup');
+    if(token !== S.token) return;
+    S.dur = j.duration || S.dur;
+    // download both streams in parallel, one progress bar for the total
+    const got = {a:0, v:0}, size = {a:(j.bandwidth || 64000) / 8 * S.dur, v:j.video ? (j.video.bandwidth || 90000) / 8 * S.dur : 0};
+    const prog = () => { if(token === S.token) setLoading(L('正在读取视频…', 'Loading the video…'), Math.min(1, (got.a + got.v) / Math.max(1, size.a + size.v))); };
+    const [abuf, vbuf] = await Promise.all([
+      firstOf(j.urls, (n, t) => { got.a = n; if(t) size.a = t; prog(); }),
+      j.video ? firstOf(j.video.urls, (n, t) => { got.v = n; if(t) size.v = t; prog(); }).catch(() => null) : Promise.resolve(null),
+    ]);
+    if(token !== S.token) return;
+    const mode = await attachMedia(video, vbuf, j.video && j.video.codecs, abuf, j.codecs || 'mp4a.40.2');
+    setLoading(null);
+    $('play').disabled = $('seek').disabled = false;
+    if(mode === 'audio') $('chordNote').textContent = L('这个浏览器不能拼接视频，只放声音。', 'This browser can’t join the video stream; audio only.');
+    loadChords(v, abuf.slice(0), token);
+  }catch(e){
+    if(token !== S.token) return;
+    setLoading(e.message === 'too_long' ? L('视频太长（超过 15 分钟）。', 'Video too long (over 15 min).') : L('读取失败，换一个视频试试。', 'Couldn’t load it. Try another upload.'), 0);
+  }
+}
+
+// ---------- chords ----------
+async function loadChords(v, abuf, token){
+  const note = t => { if(token === S.token) $('chordNote').textContent = t; };
+  let res = null;
+  try{
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid:v.bvid, page:1})});
+    if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) res = j; }
+  }catch(e){}
+  if(!res){
+    try{
+      note(L('正在扒和弦… 0%', 'Working out the chords… 0%'));
+      const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
+      const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(abuf, ok, no); if(p && p.catch) p.catch(no); });
+      ctx.close && ctx.close();
+      while(!window.ChordRecog) await new Promise(r => setTimeout(r, 100));
+      res = await window.ChordRecog.recognize(buf, k => note(L(`正在扒和弦… ${Math.round(k * 100)}%`, `Working out the chords… ${Math.round(k * 100)}%`)));
+      fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:{bvid:v.bvid, page:1, key:res.key, mode:res.mode, chords:res.chords, engine:res.engine}})}).catch(() => {});
+    }catch(e){ note(L('扒和弦失败。', 'Couldn’t work out the chords.')); return; }
+  }
+  if(token !== S.token) return;
+  S.key = res.key || 'C';
+  S.chords = tidy(res.chords || []);
+  $('vKey').innerHTML = ''; const k = document.createElement('span'); k.className = 'keyl';
+  k.textContent = L(`${S.key} 大调`, `Key of ${S.key} major`); $('vKey').append(k);
+  note(L('自动识别，不一定准。', 'Recognised automatically; may be off.'));
+  buildStrip(); tick(true);
+}
+// Merge repeats, fold very short chords into their neighbour, mark "no chord" gaps.
+function tidy(raw){
+  const out = [];
+  raw.forEach(([a, b, lab]) => {
+    const c = parseChord(lab), prev = out[out.length - 1];
+    const item = {t0:a, t1:b, c};
+    if(prev && ((!c && !prev.c) || (c && prev.c && c.pc === prev.c.pc && c.q === prev.c.q))){ prev.t1 = b; return; }
+    if(prev && b - a < 0.45){ prev.t1 = b; return; }
+    out.push(item);
+  });
+  // second pass: a short first block merges forward
+  return out.filter((x, i) => !(i === 0 && x.t1 - x.t0 < 0.45 && out[1] && (out[1].t0 = x.t0, true)));
+}
+function label(c){
+  if(!c) return {big:'–', small:''};
+  const n = nameOf(c, S.key), r = numeral(c, S.key);
+  return S.label === 'name' ? {big:n, small:''} : S.label === 'rn' ? {big:r, small:''} : {big:n, small:r};
+}
+function buildStrip(){
+  const lane = $('lane'); lane.innerHTML = '';
+  lane.style.width = (S.dur * PX_PER_S) + 'px';
+  S.chords.forEach((x, i) => {
+    const d = document.createElement('div'); d.className = 'blk' + (x.c ? '' : ' nc'); d.dataset.i = i;
+    d.style.left = (x.t0 * PX_PER_S + 1) + 'px'; d.style.width = Math.max(4, (x.t1 - x.t0) * PX_PER_S - 2) + 'px';
+    const l = label(x.c), b = document.createElement('b'); b.textContent = l.big; d.appendChild(b);
+    if(l.small){ const s = document.createElement('i'); s.textContent = l.small; d.appendChild(s); }
+    x.el = d; lane.appendChild(d);
+  });
+  S.curI = -1;
+}
+function findIdx(t){
+  let lo = 0, hi = S.chords.length - 1, ans = -1;
+  while(lo <= hi){ const m = (lo + hi) >> 1; if(S.chords[m].t0 <= t){ ans = m; lo = m + 1; } else hi = m - 1; }
+  return ans >= 0 && t < S.chords[ans].t1 + 0.05 ? ans : -1;
+}
+
+// ---------- playback sync ----------
+const video = $('video');
+let dragging = null;
+function tick(force){
+  const t = dragging ? dragging.t : video.currentTime, dur = video.duration && isFinite(video.duration) ? video.duration : S.dur;
+  $('time').textContent = `${mmss(t)} / ${mmss(dur)}`;
+  if(!$('seek').matches(':active')) $('seek').value = dur ? Math.round(t / dur * 1000) : 0;
+  const w = $('strip').clientWidth;
+  $('lane').style.transform = `translateX(${(w / 2 - t * PX_PER_S).toFixed(1)}px)`;
+  const i = findIdx(t);
+  if(i !== S.curI || force){
+    if(S.curI >= 0 && S.chords[S.curI]) S.chords[S.curI].el.classList.remove('on');
+    S.curI = i;
+    const cur = S.chords[i], nx = S.chords.slice(i + 1).find(x => x.c);
+    if(cur) cur.el.classList.add('on');
+    const l = label(cur && cur.c);
+    $('cur').innerHTML = ''; $('cur').append(l.big); const sm = document.createElement('small'); sm.textContent = l.small; $('cur').append(sm);
+    $('next').innerHTML = '';
+    if(nx){ const s = document.createElement('small'); s.textContent = L('下一个', 'NEXT'); const ln = label(nx.c); $('next').append(s, ln.big + (ln.small ? ' · ' + ln.small : '')); }
+  }
+  $('play').textContent = video.paused ? '▶' : '❚❚';
+}
+(function loop(){ tick(); requestAnimationFrame(loop); })();
+$('play').onclick = () => { if(video.paused) video.play().catch(() => {}); else video.pause(); };
+video.addEventListener('click', () => $('play').click());
+$('seek').oninput = () => { const dur = video.duration || S.dur; if(dur) video.currentTime = +$('seek').value / 1000 * dur; };
+// Drag the chord strip sideways to scrub; a tap on a chord jumps to it.
+$('strip').addEventListener('pointerdown', e => {
+  if(!S.dur) return;
+  $('strip').setPointerCapture(e.pointerId); $('strip').classList.add('drag');
+  dragging = {x:e.clientX, t0:video.currentTime, t:video.currentTime, moved:false, wasPlaying:!video.paused, target:e.target.closest('.blk')};
+});
+$('strip').addEventListener('pointermove', e => {
+  if(!dragging) return;
+  const dx = e.clientX - dragging.x;
+  if(Math.abs(dx) > 4) dragging.moved = true;
+  dragging.t = Math.max(0, Math.min(S.dur, dragging.t0 - dx / PX_PER_S));
+  if(dragging.moved) video.currentTime = dragging.t;
+});
+const endDrag = () => {
+  if(!dragging) return;
+  const d = dragging; dragging = null; $('strip').classList.remove('drag');
+  if(!d.moved && d.target){ const x = S.chords[+d.target.dataset.i]; if(x) video.currentTime = x.t0 + 0.01; }
+};
+$('strip').addEventListener('pointerup', endDrag);
+$('strip').addEventListener('pointercancel', endDrag);
+document.addEventListener('keydown', e => {
+  if(e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+  if(e.key === ' ' && !$('play').disabled){ e.preventDefault(); $('play').click(); }
+  else if(e.key === 'ArrowLeft'){ video.currentTime = Math.max(0, video.currentTime - 5); }
+  else if(e.key === 'ArrowRight'){ video.currentTime = Math.min(video.duration || S.dur, video.currentTime + 5); }
+});
+
+// ---------- wiring ----------
+function applyLang(){
+  document.documentElement.lang = LANG === 'en' ? 'en' : 'zh-CN';
+  document.title = L('看和弦 · Chordle', 'Chord Viewer · Chordle');
+  document.querySelectorAll('[data-t]').forEach(el => { const v = T[el.dataset.t]; if(v) el.textContent = v[LANG === 'en' ? 1 : 0]; });
+  $('langBtn').textContent = LANG === 'en' ? '中文' : 'EN';
+  $('q').placeholder = L('歌名、歌手…', 'Song, artist…');
+  document.querySelectorAll('#labelSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === S.label));
+  if(S.chords.length){ buildStrip(); tick(true); }
+}
+$('langBtn').onclick = () => { LANG = LANG === 'en' ? 'zh' : 'en'; try{ localStorage.setItem('chordle:lang', LANG); }catch(e){} applyLang(); };
+$('search').onclick = doSearch;
+$('q').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); doSearch(); } });
+document.querySelectorAll('#labelSeg button').forEach(b => b.onclick = () => { S.label = b.dataset.v; try{ localStorage.setItem('chordle:viewLabel', S.label); }catch(e){} applyLang(); });
+window.addEventListener('resize', () => tick(true));
+applyLang();
+})();
+</script>
+</body>
+</html>
