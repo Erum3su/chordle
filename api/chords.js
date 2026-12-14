@@ -1,11 +1,12 @@
-// Chord transcription for the "听歌猜和弦" mode, with a cache so each song is transcribed only once.
+// Chord transcription cache for the "听歌猜和弦" mode, with a cache so each song is transcribed only once.
 //
 //   POST /api/chords {bvid, page}
 //     → {bvid, page, key, mode, chords:[[startSec, endSec, label], ...], cached}
 //     Labels use the common "C:maj" / "A:min" / "N" style (plain "Am", "C7" also work on the page).
 //     The work itself is done by an external recognizer at RECOGNIZER_URL (see README, "识别服务"):
 //     this function only forwards {bvid, page, cid} to it and caches the answer in Redis.
-//     Without RECOGNIZER_URL it answers 501 {error:'no_recognizer'} and the page falls back to typing the answer in.
+//     Without RECOGNIZER_URL a cache miss answers 501 {error:'no_recognizer'}: the page then fetches /api/audio,
+//     works the chords out itself with chord-recog.js and offers them back with {cache:{bvid, page, key, mode, chords}}.
 //
 //   POST /api/chords {save:{bvid, page, start, end, key, mode, progression, title, artist}}
 //     → stores a clip the host has checked, so it can be replayed later as a ready-made question.
@@ -47,6 +48,17 @@ module.exports = async (req, res) => {
       if (n >= BANK_MAX) return res.status(507).json({ error: 'bank_full' });
       await redis([['HSET', BANK, id, JSON.stringify(song)]]);
       return res.json({ ok: true, song });
+    }
+
+    // A page that worked the chords out itself (chord-recog.js) offers them for the cache. First one wins.
+    if (body.cache) {
+      const c = body.cache, page = Math.max(1, Number(c.page) || 1);
+      if (!BV_RE.test(c.bvid) || !Array.isArray(c.chords) || !c.chords.length || c.chords.length > 5000) return res.status(400).json({ error: 'bad_request' });
+      if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
+      const chords = c.chords.filter(x => Array.isArray(x) && x.length >= 3 && Number(x[1]) > Number(x[0])).map(x => [Number(x[0]), Number(x[1]), clean(x[2], 16)]);
+      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: 'browser' };
+      await redis([['SET', `chordle:chords:${c.bvid}:${page}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
+      return res.json({ ok: true });
     }
 
     const page = Math.max(1, Number(body.page) || 1);

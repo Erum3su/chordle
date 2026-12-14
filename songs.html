@@ -12,6 +12,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@500;700&display=swap">
 <script src="/room-client.js"></script>
+<script src="/chord-recog.js" defer></script>
 <style>
 /* Same tokens as the main Chordle page so the pages read as one site */
 :root{
@@ -55,6 +56,7 @@ input[type=text]{font:inherit;padding:6px 10px;border:1px solid var(--line);bord
 /* The Bilibili player sits underneath an opaque cover so its title (and the end-screen suggestions) never show.
    The cover lets clicks through to the middle of the player (play/pause), but two transparent strips
    catch clicks on the top bar (title link) and the bottom bar (seek bar, link out to bilibili.com). */
+#keyHint{font-size:1rem;color:var(--fg);font-weight:500}
 .stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#000}
 .stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .stage .guard{position:absolute;left:0;right:0;z-index:1}
@@ -98,6 +100,12 @@ input[type=text]{font:inherit;padding:6px 10px;border:1px solid var(--line);bord
 .lbr .st.ok{color:var(--ok)}
 .lbr .sc{font-family:var(--mono);font-weight:700;min-width:2em;text-align:right}
 .lbr.me{box-shadow:inset 0 0 0 1px var(--sel)}
+/* keyboard */
+.kbwrap{display:flex;flex-direction:column;gap:8px;align-items:center}
+.kb{position:relative;display:flex;height:120px;width:100%;max-width:560px;user-select:none;-webkit-user-select:none;touch-action:none}
+.kb .w{flex:1;border:1px solid var(--line);border-radius:0 0 6px 6px;background:#fff;position:relative;display:flex;align-items:flex-end;justify-content:center;font-size:.65rem;color:#888;padding-bottom:4px;cursor:pointer}
+.kb .b{position:absolute;top:0;height:62%;background:#1b1e26;border-radius:0 0 4px 4px;z-index:1;cursor:pointer}
+.kb .on{background:var(--sel)!important;color:#fff}
 .lbr.gone{opacity:.5}
 /* host's picker */
 .results{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto}
@@ -208,6 +216,13 @@ footer{font-size:.75rem;color:var(--muted);text-align:center}
     <div class="slots" id="slots"></div>
     <div class="pal" id="pal"></div>
     <div class="pal ext" id="palExt"></div>
+    <div class="kbwrap">
+      <div class="row" style="justify-content:center">
+        <label class="chk"><input type="checkbox" id="sound" checked><span data-t="sound"></span></label>
+        <button type="button" class="btn" id="hearMine" data-t="hearMine"></button>
+      </div>
+      <div class="kb" id="kb"></div>
+    </div>
     <div class="acts">
       <button type="button" class="btn" id="back" data-t="del"></button>
       <button type="button" class="btn" id="clear" data-t="clear"></button>
@@ -256,6 +271,8 @@ const T = {
   keyL: ['调', 'Key'],
   go: ['开局', 'Start this song'],
   saveBank: ['存进题库', 'Save to bank'],
+  sound: ['点级数时弹出这个和弦', 'Play the chord when I tap a numeral'],
+  hearMine: ['▶ 弹一遍我的答案', '▶ Play my answer'],
   foot: ['音源来自 B 站嵌入播放器，播放器标题被遮住以免剧透。用级数作答：大写是大三和弦，小写是小三和弦，° 是减三和弦。', 'Audio plays from the embedded Bilibili player, its title covered so it doesn’t give the song away. Answer in Roman numerals: upper case major, lower case minor, ° diminished.'],
 };
 
@@ -438,7 +455,7 @@ async function hostStart(song, dj){
   const salt = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
   const hashes = await Promise.all(answers(song).map(a => sha(salt + '|' + seqKey(a))));
   G.song = song; G.dj = !!dj; G.hostT0 = performance.now();
-  startRound(G.round + 1, {bvid:song.bvid, page:song.page || 1, start:song.start, end:song.end, n:song.progression.length, salt, hashes});
+  startRound(G.round + 1, {bvid:song.bvid, page:song.page || 1, start:song.start, end:song.end, key:song.key, mode:song.mode, n:song.progression.length, salt, hashes});
 }
 async function submit(){
   if(G.phase !== 'play' || G.done || !G.q || G.cur.length !== G.q.n) return;
@@ -542,18 +559,39 @@ function audition(){
   const f = makeFrame(playerUrl({bvid:P.video.bvid, page:+$('chPage').value || 1}, b.start, true)); f.className = 'preview';
   box.appendChild(f);
 }
+// Chords for the whole song: the shared cache first, else download the audio through /api/audio and
+// work them out here in the browser (then offer the result to the cache for the next host).
+async function getChords(bvid, page, cid, note){
+  try{
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid})});
+    if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
+  }catch(e){}
+  note(L('正在下载音频…', 'Downloading the audio…'));
+  const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
+  if(!r.ok){ const j = await r.json().catch(() => ({})); throw new Error(j.error === 'too_long' ? 'too_long' : 'audio'); }
+  const bytes = await r.arrayBuffer();
+  note(L('正在识别和弦…', 'Working out the chords…'));
+  const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
+  const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
+  ctx.close && ctx.close();
+  const res = await window.ChordRecog.recognize(buf);
+  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, cached:false};
+  fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
+  return out;
+}
 async function transcribe(){
   if(!P.video) return;
   const page = +$('chPage').value || 1, page0 = P.video.pages.find(p => p.page === page);
-  $('ansNote').textContent = ''; $('goNote').textContent = L('正在扒和弦…（第一次扒一首歌可能要几十秒）', 'Getting the chords… (a new song can take a while)');
+  const note = t => { $('goNote').textContent = t; };
+  $('ansNote').textContent = ''; note(L('正在扒和弦…', 'Getting the chords…'));
   $('transcribe').disabled = true;
   try{
-    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid:P.video.bvid, page, cid:page0 && page0.cid})});
-    const j = await r.json().catch(() => ({}));
-    if(r.status === 501){ P.chords = null; $('goNote').textContent = L('识别服务还没配置，请手动填级数。', 'No chord recogniser is set up yet. Type the numerals in.'); }
-    else if(!r.ok) throw 0;
-    else { P.chords = j; $('goNote').textContent = j.cached ? L('（用的是缓存结果）', '(from cache)') : ''; }
-  }catch(e){ P.chords = null; $('goNote').textContent = L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'); }
+    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, note);
+    note(P.chords.cached ? L('（用的是缓存结果）识别不一定准，开局前请核对。', '(from cache) Recognition can be off; check before starting.') : L('识别不一定准，开局前请核对。', 'Recognition can be off; check before starting.'));
+  }catch(e){
+    P.chords = null;
+    note(e && e.message === 'too_long' ? L('视频太长（超过 15 分钟），换一个只有这首歌的视频。', 'That video is too long (over 15 min). Pick one with just the song.') : L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'));
+  }
   $('transcribe').disabled = false;
   fillAnswer(true);
 }
@@ -670,6 +708,62 @@ function leave(){
   render();
 }
 
+// ---------- keyboard and chord playback (grand piano samples, one every 3 semitones) ----------
+const SAMPLE_MIDI = Array.from({length:21}, (_, i) => 30 + i * 3);
+let AC = null; const SAMPLES = {};
+function audio(){
+  if(!AC){ AC = new (window.AudioContext || window.webkitAudioContext)(); }
+  if(AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function sample(m){
+  const s = SAMPLE_MIDI.reduce((a, b) => Math.abs(b - m) < Math.abs(a - m) ? b : a);
+  if(!SAMPLES[s]) SAMPLES[s] = fetch(`/samples/grand/${s}.mp3`).then(r => r.arrayBuffer()).then(b => new Promise((ok, no) => audio().decodeAudioData(b, ok, no))).catch(() => null);
+  return SAMPLES[s].then(buf => ({buf, rate:2 ** ((m - s) / 12)}));
+}
+async function note(m, when = 0, dur = 1.4, vol = 0.6){
+  const ctx = audio(), {buf, rate} = await sample(m);
+  if(!buf) return;
+  const src = ctx.createBufferSource(), g = ctx.createGain(), t = Math.max(ctx.currentTime, when || ctx.currentTime);
+  src.buffer = buf; src.playbackRate.value = rate;
+  g.gain.setValueAtTime(vol, t); g.gain.setTargetAtTime(0, t + dur, 0.15);
+  src.connect(g).connect(ctx.destination); src.start(t); src.stop(t + dur + 1);
+  const el = $('kb').querySelector(`[data-m="${m}"]`);
+  if(el){ setTimeout(() => el.classList.add('on'), Math.max(0, (t - ctx.currentTime) * 1000)); setTimeout(() => el.classList.remove('on'), Math.max(0, (t - ctx.currentTime + dur) * 1000)); }
+}
+// MIDI notes for a numeral in a key: bass root around C2–B2, triad around C3–B4
+function voicing(key, rn){
+  const m = RN_RE.exec(norm(rn)), tonic = pcOf(key);
+  if(!m || tonic < 0) return [];
+  const root = (tonic + DEG[m[2].toUpperCase()] + (m[1] === 'b' ? -1 : m[1] === '#' ? 1 : 0) + 12) % 12;
+  const iv = m[3] === '°' ? [0, 3, 6] : m[3] === '+' ? [0, 4, 8] : m[2] === m[2].toLowerCase() ? [0, 3, 7] : [0, 4, 7];
+  const r = 48 + (root >= 7 ? root - 12 : root) + 12;
+  return [r - 24 + 12, ...iv.map(x => r + x)].map(x => x);
+}
+function playChord(rn, when, dur){
+  const key = G.q && G.q.key; if(!key) return;
+  const ctx = audio(), t = when || ctx.currentTime + 0.02;
+  voicing(key, rn).forEach((m, i) => note(m, t + i * 0.012, dur || 1.2, i ? 0.45 : 0.55));
+}
+function playSeq(seq){
+  const ctx = audio(); let t = ctx.currentTime + 0.05;
+  seq.forEach(rn => { playChord(rn, t, 0.85); t += 0.9; });
+}
+function buildKeyboard(){
+  const kb = $('kb'); kb.innerHTML = '';
+  const LO = 48, HI = 72, whites = [];
+  for(let m = LO; m < HI; m++) if(![1,3,6,8,10].includes(m % 12)) whites.push(m);
+  const ww = 100 / whites.length;
+  whites.forEach(m => { const k = document.createElement('div'); k.className = 'w'; k.dataset.m = m; if(m % 12 === 0) k.textContent = 'C' + (m / 12 - 1); kb.appendChild(k); });
+  for(let m = LO; m < HI; m++) if([1,3,6,8,10].includes(m % 12)){
+    const k = document.createElement('div'); k.className = 'b'; k.dataset.m = m;
+    const left = whites.indexOf(m - 1) + 1;
+    k.style.left = `calc(${left * ww}% - ${ww * 0.3}%)`; k.style.width = (ww * 0.6) + '%';
+    kb.appendChild(k);
+  }
+  kb.addEventListener('pointerdown', e => { const k = e.target.closest('[data-m]'); if(k){ e.preventDefault(); note(+k.dataset.m); } });
+}
+
 // ---------- rendering ----------
 function setMsg(t, bad){ $('msg').textContent = t; $('msg').className = 'note' + (bad ? ' bad' : ''); }
 function render(){
@@ -689,7 +783,8 @@ function render(){
   $('endNow').hidden = !G.host || G.phase !== 'play';
   // answer area
   const n = G.q ? G.q.n : 0, canEdit = G.phase === 'play' && !G.done && !!G.q;
-  $('keyHint').textContent = n ? L(`${n} 个和弦`, `${n} chords`) : '';
+  const k = G.q && /^[A-G][b#]?$/.test(G.q.key) ? G.q.key : '';
+  $('keyHint').textContent = !n ? '' : (k ? L(`${k} ${G.q.mode === 'minor' ? '小调' : '大调'} · `, `Key of ${k} ${G.q.mode === 'minor' ? 'minor' : 'major'} · `) : '') + L(`${n} 个和弦`, `${n} chords`);
   const slots = $('slots'); slots.innerHTML = '';
   for(let i = 0; i < n; i++){
     const d = document.createElement('div');
@@ -699,11 +794,12 @@ function render(){
   [['pal', MAIN], ['palExt', EXT]].forEach(([id, list]) => {
     const box = $(id); box.innerHTML = '';
     list.forEach(rn => { const b = document.createElement('button'); b.type = 'button'; b.textContent = show(rn); b.disabled = !canEdit;
-      b.onclick = () => { if(G.cur.length < n){ G.cur.push(rn); render(); } }; box.appendChild(b); });
+      b.onclick = () => { if($('sound').checked) playChord(rn); if(G.cur.length < n){ G.cur.push(rn); render(); } }; box.appendChild(b); });
   });
   $('back').disabled = $('clear').disabled = !canEdit || !G.cur.length;
   $('submit').disabled = !canEdit || G.cur.length !== n;
   $('replay').disabled = G.phase !== 'play' || !G.q;
+  $('hearMine').disabled = !G.q || !(G.cur.length || G.tries.length);
   const tr = $('tries'); tr.innerHTML = '';
   G.tries.forEach(t => { const d = document.createElement('div'); d.className = t.ok ? 'ok' : 'bad'; d.textContent = t.seq.map(show).join(' – ') + (t.ok ? ' ✓' : ''); tr.appendChild(d); });
   $('random').disabled = !playable().length;
@@ -773,11 +869,13 @@ $('ansIn').oninput = () => { P.segs = null; checkAnswer(); };
 $('hostPlays').onchange = () => { $('answerBox').hidden = $('hostPlays').checked && !!P.chords; };
 $('go').onclick = go;
 $('saveBank').onclick = saveBank;
+$('hearMine').onclick = () => playSeq(G.cur.length ? G.cur : (G.tries.length ? G.tries[G.tries.length - 1].seq : []));
+buildKeyboard();
 document.addEventListener('keydown', e => {
   if(e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || G.phase !== 'play') return;
   if(e.key === 'Enter'){ e.preventDefault(); submit(); }
   else if(e.key === 'Backspace'){ e.preventDefault(); G.cur.pop(); render(); }
-  else if(/^[1-7]$/.test(e.key) && G.q && G.cur.length < G.q.n && !G.done){ G.cur.push(MAIN[+e.key - 1]); render(); }
+  else if(/^[1-7]$/.test(e.key) && G.q && G.cur.length < G.q.n && !G.done){ if($('sound').checked) playChord(MAIN[+e.key - 1]); G.cur.push(MAIN[+e.key - 1]); render(); }
 });
 setInterval(() => { if(G.host) hostCheck(); }, 1000);
 try{ $('nick').value = cleanNick(localStorage.getItem('chordle:nick')); }catch(e){}
