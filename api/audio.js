@@ -60,8 +60,9 @@ module.exports = async (req, res) => {
   const tried = [];
   for (const u of urls) {
     let r;
-    try { r = await fetch(u, { headers: HEADERS }); } catch (e) { tried.push(new URL(u).host + ' ' + (e.cause && e.cause.code || e.message)); continue; }
-    if (!r.ok || !r.body) { tried.push(new URL(u).host + ' ' + r.status); continue; }
+    // The CDN refuses plain or open-ended requests but serves a bounded byte range.
+    try { r = await fetch(u, { headers: { ...HEADERS, Range: 'bytes=0-' + (64 * 1024 * 1024 - 1) } }); } catch (e) { tried.push(new URL(u).host + ' ' + (e.cause && e.cause.code || e.message)); continue; }
+    if (!(r.status === 200 || r.status === 206) || !r.body) { tried.push(new URL(u).host + ' ' + r.status); continue; }
     res.statusCode = 200;
     res.setHeader('Content-Type', 'audio/mp4');
     if (r.headers.get('content-length')) res.setHeader('Content-Length', r.headers.get('content-length'));

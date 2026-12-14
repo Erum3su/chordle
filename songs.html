@@ -563,12 +563,26 @@ function audition(){
 // work them out here in the browser (then offer the result to the cache for the next host).
 // The audio is only read into memory for the analysis, never saved. First straight from Bilibili's CDN
 // (the server just looks up the addresses), then, if the CDN refuses this browser, through /api/audio.
+// Bilibili's CDN refuses plain or open-ended requests but serves bounded byte ranges, so read in 4 MB pieces.
+async function rangedGet(u){
+  const CH = 4 << 20, parts = []; let pos = 0, total = Infinity;
+  while(pos < total && pos < 64 << 20){
+    const a = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit', headers:{Range:`bytes=${pos}-${pos + CH - 1}`}});
+    if(a.status !== 206 && a.status !== 200) throw new Error('cdn ' + a.status);
+    const b = new Uint8Array(await a.arrayBuffer()); parts.push(b); pos += b.length;
+    const m = /\/(\d+)$/.exec(a.headers.get('content-range') || '');
+    total = a.status === 200 ? pos : m ? +m[1] : pos;
+    if(!b.length) break;
+  }
+  const out = new Uint8Array(pos); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
+  return out.buffer;
+}
 async function readAudio(bvid, page){
   const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}&urls=1`);
   const j = await r.json().catch(() => ({}));
   if(j.error === 'too_long') throw new Error('too_long');
   for(const u of (r.ok && Array.isArray(j.urls) ? j.urls : [])){
-    try{ const a = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit'}); if(a.ok) return await a.arrayBuffer(); }catch(e){}
+    try{ return await rangedGet(u); }catch(e){}
   }
   const a = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
   if(!a.ok){ const e = await a.json().catch(() => ({})); console.warn('audio', e); throw new Error(e.error === 'too_long' ? 'too_long' : 'audio'); }
