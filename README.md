@@ -10,7 +10,7 @@
 - `songs.html`：听歌猜和弦，房主搜 B 站的歌、选一段，大家听同一段猜和弦级数，最先答对的人加分（主页“模式”栏里有入口）
 - `chord-recog.js`：浏览器里的和弦识别（色度特征 + 三和弦模板 + Viterbi 平滑，无依赖）
 - `data/songs.json`：听歌猜和弦的预置题库
-- `api/audio.js`：转发 B 站视频的音轨（`/api/audio?bvid=BV…&page=1`，加 `&info=1` 只看信息），浏览器拿到后自己识别和弦；只转发 15 分钟以内的视频
+- `api/audio.js`：查 B 站音轨的 CDN 地址（`&urls=1`），页面优先直接从 B 站读音频；读不到时由这里转发（`/api/audio?bvid=BV…&page=1`）。音频只在内存里过一遍，不落盘、不缓存；只处理 15 分钟以内的视频
 - `api/bili.js`：B 站搜索和视频信息转发（`/api/bili?q=…`、`/api/bili?bvid=…`）
 - `api/chords.js`：扒和弦结果的缓存和房间里存下的题库（需要 Redis）
 - `room-client.js`：对战模式的联机代码，大约每秒向服务器同步一次各自的进度

@@ -3,6 +3,10 @@
 //
 //   GET /api/audio?bvid=BV1xxxxxxxxx[&page=2]   → the audio track (audio/mp4, AAC), lowest bitrate Bilibili offers
 //   GET /api/audio?bvid=...&info=1              → {bvid, page, cid, title, duration, bandwidth, codecs} without the audio
+//   GET /api/audio?bvid=...&urls=1              → the same plus {urls}: Bilibili's own CDN addresses for the track.
+//     The page tries these first and reads the audio straight from Bilibili (some mirrors allow that);
+//     streaming through this function is only the fallback.
+// Nothing is written to disk or cached here: the audio passes through in memory, and responses are no-store.
 //
 // Only videos up to MAX_SECONDS long are served, to keep this a song lookup and not a general download proxy.
 // No npm dependencies.
@@ -47,10 +51,12 @@ module.exports = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(502).json({ error: 'upstream', code: e.code });
   }
-  if (q.info !== undefined) { res.setHeader('Cache-Control', 's-maxage=3600'); return res.json(info); }
-
-  // The signed CDN URL comes with backups on other hosts; use the first that answers.
+  // The signed CDN URL comes with backups on other hosts.
   const urls = [track.baseUrl || track.base_url, ...(track.backupUrl || track.backup_url || [])].filter(Boolean);
+  res.setHeader('Cache-Control', 'no-store');
+  if (q.info !== undefined) return res.json(info);
+  if (q.urls !== undefined) return res.json({ ...info, urls });
+
   const tried = [];
   for (const u of urls) {
     let r;
@@ -59,13 +65,11 @@ module.exports = async (req, res) => {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'audio/mp4');
     if (r.headers.get('content-length')) res.setHeader('Content-Length', r.headers.get('content-length'));
-    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('X-Audio-Codecs', String(track.codecs || ''));
     Readable.fromWeb(r.body).pipe(res);
     return;
   }
-  res.setHeader('Cache-Control', 'no-store');
   res.status(502).json({ error: 'cdn', tried });
 };
 module.exports.config = { maxDuration: 60 };

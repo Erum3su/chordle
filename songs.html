@@ -561,15 +561,26 @@ function audition(){
 }
 // Chords for the whole song: the shared cache first, else download the audio through /api/audio and
 // work them out here in the browser (then offer the result to the cache for the next host).
+// The audio is only read into memory for the analysis, never saved. First straight from Bilibili's CDN
+// (the server just looks up the addresses), then, if the CDN refuses this browser, through /api/audio.
+async function readAudio(bvid, page){
+  const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}&urls=1`);
+  const j = await r.json().catch(() => ({}));
+  if(j.error === 'too_long') throw new Error('too_long');
+  for(const u of (r.ok && Array.isArray(j.urls) ? j.urls : [])){
+    try{ const a = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit'}); if(a.ok) return await a.arrayBuffer(); }catch(e){}
+  }
+  const a = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
+  if(!a.ok){ const e = await a.json().catch(() => ({})); console.warn('audio', e); throw new Error(e.error === 'too_long' ? 'too_long' : 'audio'); }
+  return a.arrayBuffer();
+}
 async function getChords(bvid, page, cid, note){
   try{
     const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid})});
     if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
   }catch(e){}
-  note(L('正在下载音频…', 'Downloading the audio…'));
-  const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
-  if(!r.ok){ const j = await r.json().catch(() => ({})); throw new Error(j.error === 'too_long' ? 'too_long' : 'audio'); }
-  const bytes = await r.arrayBuffer();
+  note(L('正在读取音频…', 'Reading the audio…'));
+  const bytes = await readAudio(bvid, page);
   note(L('正在识别和弦…', 'Working out the chords…'));
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
   const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
@@ -590,7 +601,7 @@ async function transcribe(){
     note(P.chords.cached ? L('（用的是缓存结果）识别不一定准，开局前请核对。', '(from cache) Recognition can be off; check before starting.') : L('识别不一定准，开局前请核对。', 'Recognition can be off; check before starting.'));
   }catch(e){
     P.chords = null;
-    note(e && e.message === 'too_long' ? L('视频太长（超过 15 分钟），换一个只有这首歌的视频。', 'That video is too long (over 15 min). Pick one with just the song.') : L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'));
+    note(e && e.message === 'too_long' ? L('视频太长（超过 15 分钟），换一个只有这首歌的视频。', 'That video is too long (over 15 min). Pick one with just the song.') : e && e.message === 'audio' ? L('B 站不让读取这个视频的音频，换一个视频试试，或手动填级数。', 'Bilibili refused the audio for this video. Try another upload, or type the numerals in.') : L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'));
   }
   $('transcribe').disabled = false;
   fillAnswer(true);
