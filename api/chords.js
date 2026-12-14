@@ -21,8 +21,8 @@ const BANK_MAX = 2000;
 
 // Results for one clip (the page analyses only the chosen stretch) are cached under its whole seconds.
 const clipKey = o => (Number(o.end) > Number(o.start) && Number(o.start) >= 0) ? `:${Math.round(o.start)}-${Math.round(o.end)}` : '';
-// Results from the beat-level recogniser (chord-recog.js v2) are kept apart from the older ones.
-const verKey = o => Number(o.v) === 2 ? ':v2' : '';
+// Results are kept apart by engine generation: v2 = beat-level Essentia (chord-recog.js), v3 = Chord-CNN-LSTM service.
+const verKey = o => Number(o.v) === 2 ? ':v2' : Number(o.v) === 3 ? ':v3' : '';
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f]/g, '').slice(0, n);
 
 module.exports = async (req, res) => {
@@ -65,7 +65,7 @@ module.exports = async (req, res) => {
       if (!BV_RE.test(c.bvid) || !Array.isArray(c.chords) || !c.chords.length || c.chords.length > 5000) return res.status(400).json({ error: 'bad_request' });
       if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
       const chords = c.chords.filter(x => Array.isArray(x) && x.length >= 3 && Number(x[1]) > Number(x[0])).map(x => [Number(x[0]), Number(x[1]), clean(x[2], 16)]);
-      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: /^essentia2?$/.test(c.engine) ? c.engine : 'browser' };
+      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: /^(essentia2?|cnn-lstm)$/.test(c.engine) ? c.engine : 'browser' };
       if (span) Object.assign(result, { start: Number(c.start), end: Number(c.end) });
       await redis([['SET', `chordle:chords:${c.bvid}:${page}${verKey(c)}${span}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
       return res.json({ ok: true });
