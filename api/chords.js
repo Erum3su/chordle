@@ -21,6 +21,8 @@ const BANK_MAX = 2000;
 
 // Results for one clip (the page analyses only the chosen stretch) are cached under its whole seconds.
 const clipKey = o => (Number(o.end) > Number(o.start) && Number(o.start) >= 0) ? `:${Math.round(o.start)}-${Math.round(o.end)}` : '';
+// Results from the beat-level recogniser (chord-recog.js v2) are kept apart from the older ones.
+const verKey = o => Number(o.v) === 2 ? ':v2' : '';
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f]/g, '').slice(0, n);
 
 module.exports = async (req, res) => {
@@ -39,13 +41,18 @@ module.exports = async (req, res) => {
     if (body.save) {
       const s = body.save;
       const start = Number(s.start), end = Number(s.end), page = Math.max(1, Number(s.page) || 1);
-      if (!BV_RE.test(s.bvid) || !(start >= 0) || !(end > start) || end - start > 120 || !KEY_RE.test(s.key) ||
+      if (!BV_RE.test(s.bvid) || !(start >= 0) || !(end > start) || end - start > 900 || !KEY_RE.test(s.key) ||
           !Array.isArray(s.progression) || !s.progression.length || s.progression.length > 16 || !s.progression.every(x => RN_RE.test(x)))
         return res.status(400).json({ error: 'bad_request' });
       if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
       const id = `${s.bvid}-p${page}-${Math.round(start)}-${Math.round(end)}`;
       const song = { id, title: clean(s.title, 80), artist: clean(s.artist, 40), bvid: s.bvid, page, start, end, key: s.key,
         mode: s.mode === 'minor' ? 'minor' : 'major', progression: s.progression, accept: [], verified: true, source: 'room' };
+      // optional: the whole song's chords for the strip (cell start times in tenths of a second, numerals)
+      if (Array.isArray(s.cells) && Array.isArray(s.cellRn) && s.cells.length === s.cellRn.length && s.cells.length <= 200 &&
+          s.cells.every(x => Number.isInteger(x) && x >= 0 && x <= 9000) && s.cellRn.every(x => RN_RE.test(x))) {
+        song.cells = s.cells; song.cellRn = s.cellRn;
+      }
       const [n] = await redis([['HLEN', BANK]]);
       if (n >= BANK_MAX) return res.status(507).json({ error: 'bank_full' });
       await redis([['HSET', BANK, id, JSON.stringify(song)]]);
@@ -58,15 +65,15 @@ module.exports = async (req, res) => {
       if (!BV_RE.test(c.bvid) || !Array.isArray(c.chords) || !c.chords.length || c.chords.length > 5000) return res.status(400).json({ error: 'bad_request' });
       if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
       const chords = c.chords.filter(x => Array.isArray(x) && x.length >= 3 && Number(x[1]) > Number(x[0])).map(x => [Number(x[0]), Number(x[1]), clean(x[2], 16)]);
-      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: c.engine === 'essentia' ? 'essentia' : 'browser' };
+      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: /^essentia2?$/.test(c.engine) ? c.engine : 'browser' };
       if (span) Object.assign(result, { start: Number(c.start), end: Number(c.end) });
-      await redis([['SET', `chordle:chords:${c.bvid}:${page}${span}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
+      await redis([['SET', `chordle:chords:${c.bvid}:${page}${verKey(c)}${span}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
       return res.json({ ok: true });
     }
 
     const page = Math.max(1, Number(body.page) || 1);
     if (!BV_RE.test(body.bvid)) return res.status(400).json({ error: 'bad_bvid' });
-    const ck = `chordle:chords:${body.bvid}:${page}${clipKey(body)}`;
+    const ck = `chordle:chords:${body.bvid}:${page}${verKey(body)}${clipKey(body)}`;
     if (hasRedis()) {
       const [hit] = await redis([['GET', ck]]);
       if (hit) { try { return res.json({ ...JSON.parse(hit), cached: true }); } catch (e) {} }
