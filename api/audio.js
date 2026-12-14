@@ -5,6 +5,7 @@
 //   GET /api/audio?bvid=...&info=1              → {bvid, page, cid, title, duration, bandwidth, codecs} without the audio
 //   GET /api/audio?bvid=...&urls=1              → the same plus {urls, segment}: Bilibili's own CDN addresses for the
 //     track and the byte ranges of its DASH init section and segment index, so the page can read just one clip.
+//     Add &video=1 to also get {video:{urls, codecs, width, height}}: the smallest H.264 picture stream (≤ 480p).
 //     The page tries these first and reads the audio straight from Bilibili (some mirrors allow that);
 //     streaming through this function is only the fallback.
 // Nothing is written to disk or cached here: the audio passes through in memory, and responses are no-store.
@@ -37,7 +38,7 @@ module.exports = async (req, res) => {
   const q = req.query || {};
   const bvid = String(q.bvid || ''), page = Math.max(1, Number(q.page) || 1);
   if (!BV_RE.test(bvid)) return res.status(400).json({ error: 'bad_bvid' });
-  let info, track;
+  let info, track, video = null;
   try {
     const v = await api('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid);
     const p = (v.pages || []).find(x => x.page === page);
@@ -47,6 +48,13 @@ module.exports = async (req, res) => {
     const audio = ((d.dash && d.dash.audio) || []).slice().sort((a, b) => a.bandwidth - b.bandwidth);
     if (!audio.length) return res.status(404).json({ error: 'no_audio' });
     track = audio[0];
+    // &video=1: also the smallest H.264 picture stream (most widely playable), for the chord viewer page
+    if (q.video !== undefined) {
+      const vs = ((d.dash && d.dash.video) || []).filter(x => /^avc1/.test(x.codecs) && (x.height || 0) <= 480).sort((a, b) => a.bandwidth - b.bandwidth);
+      const t = vs[0];
+      if (t) video = { codecs: t.codecs, width: t.width, height: t.height, bandwidth: t.bandwidth,
+        urls: [t.baseUrl || t.base_url, ...(t.backupUrl || t.backup_url || [])].filter(Boolean) };
+    }
     info = { bvid, page, cid: p.cid, title: v.title, duration: p.duration, bandwidth: track.bandwidth, codecs: track.codecs };
   } catch (e) {
     res.setHeader('Cache-Control', 'no-store');
@@ -59,7 +67,7 @@ module.exports = async (req, res) => {
   // DASH index: byte range of the init section and of the segment index (sidx), so the page can read just a clip
   const sb = track.segment_base || track.SegmentBase || {};
   const segment = { init: sb.initialization || sb.Initialization || null, index: sb.index_range || sb.indexRange || null };
-  if (q.urls !== undefined) return res.json({ ...info, urls, segment });
+  if (q.urls !== undefined) return res.json({ ...info, urls, segment, ...(video ? { video } : {}) });
 
   const tried = [];
   for (const u of urls) {
