@@ -1,27 +1,18 @@
 // Room presence for Chordle versus mode.
 // Each player POSTs its own state; the response is everyone in the room.
 // State lives in one Redis hash per room (Upstash REST API, no npm dependencies).
-const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const { redis, hasRedis, diagnose } = require('./_redis');
 const ROOM_RE = /^[a-z0-9][a-z0-9_.-]{0,47}$/;
 const PEER_RE = /^[a-z0-9]{8,32}$/;
 const STALE_MS = 75000;       // background tabs can be throttled to one timer a minute; closing a tab leaves at once via sendBeacon
 const ROOM_TTL_S = 2 * 3600;  // empty rooms disappear after two hours
 
-async function redis(cmds) {
-  const r = await fetch(URL_ + '/pipeline', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify(cmds),
-  });
-  if (!r.ok) throw new Error('redis ' + r.status);
-  return (await r.json()).map(x => x.result);
-}
-
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  if (!URL_ || !TOKEN) return res.status(503).json({ error: 'not_configured' });
-  if (req.method === 'GET' && req.query && req.query.ping !== undefined) return res.json({ ok: true });
+  if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
+  if (req.method === 'GET' && req.query && req.query.ping !== undefined) {
+    return res.json(req.query.ping === 'redis' ? { ok: true, redis: await diagnose() } : { ok: true });
+  }
   if (req.method !== 'POST') return res.status(405).json({ error: 'method' });
 
   let body = req.body;
