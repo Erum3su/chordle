@@ -1,12 +1,65 @@
-// In-browser chord recognition for "听歌猜和弦" (no dependencies).
-//   ChordRecog.recognize(audioBuffer) → Promise<{key, mode, chords:[[startSec, endSec, 'C:maj'|'A:min'|'N'], ...]}>
-// Method: mono 11025 Hz → 4096-point FFT frames → 12-bin chroma (plus a bass chroma) → match against the 24
-// major/minor triads → Viterbi smoothing so chords don't flicker → key from the whole song's chroma
-// (Krumhansl–Schmuckler). A minor key is reported as its relative major, because pop progressions are
-// usually written that way (vi–IV–I–V rather than i–VI–III–VII).
-// This is a plain template matcher: expect roughly 60–75 % of frames right on pop songs. The host checks
-// and fixes the answer before a round starts.
+// In-browser chord recognition for "听歌猜和弦".
+//   ChordRecog.recognize(audioBuffer) → Promise<{key, mode, engine, chords:[[startSec, endSec, 'C'|'Am'|'C:maj'|'N'], ...]}>
+// Main engine: Essentia.js (WebAssembly, vendor/essentia, AGPL-3.0), loaded on first use:
+//   mono 22050 Hz → frames → spectral peaks → HPCP chroma → ChordsDetection (major/minor triads, 1 s smoothing)
+//   and KeyExtractor over the whole song.
+// If Essentia can't load, a small built-in template matcher (below) does the same job less accurately.
+// Either way a minor key is reported as its relative major, because pop progressions are usually written
+// that way (vi–IV–I–V rather than i–VI–III–VII). The host checks the answer before a round starts.
 (() => {
+  const ESS_SR = 22050, ESS_FRAME = 4096, ESS_HOP = 2048;
+  const KEYS = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+  const PCS = {C:0,'C#':1,Db:1,D:2,'D#':3,Eb:3,E:4,F:5,'F#':6,Gb:6,G:7,'G#':8,Ab:8,A:9,'A#':10,Bb:10,B:11};
+  let essP = null;
+  function loadScript(src){
+    return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+  }
+  function essentia(){
+    if(!essP) essP = (async () => {
+      if(!window.EssentiaWASM) await loadScript('/vendor/essentia/essentia-wasm.web.js');
+      if(!window.Essentia) await loadScript('/vendor/essentia/essentia.js-core.min.js');
+      const wasm = await window.EssentiaWASM();
+      return new window.Essentia(wasm);
+    })();
+    essP.catch(() => { essP = null; });
+    return essP;
+  }
+  async function resample(buf, sr){
+    const ctx = new OfflineAudioContext(1, Math.ceil(buf.duration * sr), sr);
+    const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination); src.start();
+    return (await ctx.startRendering()).getChannelData(0);
+  }
+  const tick = () => new Promise(r => setTimeout(r));   // let the page breathe during long analyses
+  async function essentiaRecognize(buf, onProgress){
+    const e = await essentia();
+    const x = await resample(buf, ESS_SR);
+    const frames = e.FrameGenerator(x, ESS_FRAME, ESS_HOP), n = frames.size();
+    const pcps = new e.module.VectorVectorFloat();
+    for(let i = 0; i < n; i++){
+      const fr = frames.get(i);
+      const w = e.Windowing(fr, true, ESS_FRAME, 'blackmanharris62');
+      const sp = e.Spectrum(w.frame, ESS_FRAME);
+      const pk = e.SpectralPeaks(sp.spectrum, 0.0001, 5000, 100, 40, 'magnitude', ESS_SR);
+      const h = e.HPCP(pk.frequencies, pk.magnitudes, true, 500, 8, 5000, false, 40, false, 'unitMax', 440, ESS_SR, 12, 'cosine', 1);
+      pcps.push_back(h.hpcp);
+      [fr, w.frame, sp.spectrum, pk.frequencies, pk.magnitudes, h.hpcp].forEach(v => { try{ v.delete(); }catch(err){} });
+      if(i % 400 === 399){ if(onProgress) onProgress(i / n); await tick(); }
+    }
+    try{ frames.delete(); }catch(err){}
+    const cd = e.ChordsDetection(pcps, ESS_HOP, ESS_SR, 1);
+    const dt = ESS_HOP / ESS_SR, chords = [];
+    for(let i = 0; i < cd.chords.size(); i++){
+      const lab = cd.chords.get(i), a = +(i * dt).toFixed(2), b = +((i + 1) * dt).toFixed(2), last = chords[chords.length - 1];
+      if(last && last[2] === lab) last[1] = b; else chords.push([a, b, lab]);
+    }
+    try{ cd.chords.delete(); cd.strength.delete(); pcps.delete(); }catch(err){}
+    // Key over the whole song (Essentia's own key pipeline on the audio)
+    const av = e.arrayToVector(x);
+    const k = e.KeyExtractor(av, true, ESS_FRAME, ESS_HOP, 12, 3500, 60, 25, 0.2, 'bgate', ESS_SR);
+    try{ av.delete(); }catch(err){}
+    const t = PCS[k.key] ?? 0, minor = k.scale === 'minor';
+    return {key:KEYS[minor ? (t + 3) % 12 : t], mode:'major', engine:'essentia', detected:{tonic:KEYS[t], minor, strength:k.strength}, chords};
+  }
   const SR = 11025, N = 4096, HOP = 2048;
   const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
   const KEYS_OUT = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
@@ -17,6 +70,7 @@
     const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination); src.start();
     return (await ctx.startRendering()).getChannelData(0);
   }
+  // ---------- fallback: built-in template matcher (no dependencies) ----------
   // in-place radix-2 FFT
   function fft(re, im){
     const n = re.length;
@@ -110,7 +164,7 @@
     for(let t = T - 1; t > 0; t--){ s = back[t - 1][s]; path[t - 1] = s; }
     return path;
   }
-  async function recognize(buf, opts = {}){
+  async function templateRecognize(buf, opts = {}){
     const x = await toMono11k(buf);
     const frames = chromagram(x);
     if(!frames.length) return {key:'C', mode:'major', chords:[]};
@@ -123,7 +177,11 @@
     });
     const k = detectKey(frames);
     const tonic = k.minor ? (k.r + 3) % 12 : k.r;   // minor → relative major
-    return {key:KEYS_OUT[tonic], mode:'major', detected:{tonic:KEYS_OUT[k.r], minor:k.minor}, chords};
+    return {key:KEYS_OUT[tonic], mode:'major', engine:'template', detected:{tonic:KEYS_OUT[k.r], minor:k.minor}, chords};
   }
-  window.ChordRecog = {recognize, _internal:{chromagram, viterbi, detectKey, toMono11k}};
+  async function recognize(buf, onProgress){
+    try{ return await essentiaRecognize(buf, onProgress); }
+    catch(err){ console.warn('Essentia failed, using the built-in matcher', err); return templateRecognize(buf); }
+  }
+  window.ChordRecog = {recognize, essentiaRecognize, templateRecognize, preload:() => essentia().catch(() => null)};
 })();

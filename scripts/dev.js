@@ -4,7 +4,7 @@
 // /api/room and the chord cache need the same Redis variables as on Vercel; the rest works without them.
 const http = require('http'), fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), port = Number(process.argv[2]) || 3000;
-const TYPES = {'.html':'text/html; charset=utf-8', '.js':'text/javascript', '.json':'application/json', '.svg':'image/svg+xml', '.png':'image/png', '.mp3':'audio/mpeg', '.css':'text/css'};
+const TYPES = {'.html':'text/html; charset=utf-8', '.js':'text/javascript', '.json':'application/json', '.svg':'image/svg+xml', '.png':'image/png', '.mp3':'audio/mpeg', '.css':'text/css', '.wasm':'application/wasm'};
 http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.status = c => { res.statusCode = c; return res; };

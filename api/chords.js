@@ -56,7 +56,7 @@ module.exports = async (req, res) => {
       if (!BV_RE.test(c.bvid) || !Array.isArray(c.chords) || !c.chords.length || c.chords.length > 5000) return res.status(400).json({ error: 'bad_request' });
       if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
       const chords = c.chords.filter(x => Array.isArray(x) && x.length >= 3 && Number(x[1]) > Number(x[0])).map(x => [Number(x[0]), Number(x[1]), clean(x[2], 16)]);
-      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: 'browser' };
+      const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: c.engine === 'essentia' ? 'essentia' : 'browser' };
       await redis([['SET', `chordle:chords:${c.bvid}:${page}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
       return res.json({ ok: true });
     }
