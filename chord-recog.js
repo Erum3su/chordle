@@ -43,7 +43,7 @@
       const h = e.HPCP(pk.frequencies, pk.magnitudes, true, 500, 8, 5000, false, 40, false, 'unitMax', 440, ESS_SR, 12, 'cosine', 1);
       pcps.push_back(h.hpcp);
       [fr, w.frame, sp.spectrum, pk.frequencies, pk.magnitudes, h.hpcp].forEach(v => { try{ v.delete(); }catch(err){} });
-      if(i % 400 === 399){ if(onProgress) onProgress(i / n); await tick(); }
+      if(i % 100 === 99){ if(onProgress) onProgress(0.85 * i / n); await tick(); }
     }
     try{ frames.delete(); }catch(err){}
     const cd = e.ChordsDetection(pcps, ESS_HOP, ESS_SR, 1);
@@ -53,6 +53,7 @@
       if(last && last[2] === lab) last[1] = b; else chords.push([a, b, lab]);
     }
     try{ cd.chords.delete(); cd.strength.delete(); pcps.delete(); }catch(err){}
+    if(onProgress){ onProgress(0.9); await tick(); }
     // Key over the whole song (Essentia's own key pipeline on the audio)
     const av = e.arrayToVector(x);
     const k = e.KeyExtractor(av, true, ESS_FRAME, ESS_HOP, 12, 3500, 60, 25, 0.2, 'bgate', ESS_SR);

@@ -24,7 +24,7 @@
 
 没有 Redis 时单人模式照常可玩，对战区会提示“联机服务还没配置好”。
 
-接口会读取 `KV_REST_API_URL` / `KV_REST_API_TOKEN`，或 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`，任意一组都行。
+接口会读取 `KV_REST_API_URL` / `KV_REST_API_TOKEN`，或 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`（也认带前缀的，如 `STORAGE_KV_REST_API_URL`），有多组时用第一组能连上的。打开 `/api/room?ping=redis` 可以看到找到了哪些变量名、连没连上（不显示具体值）。
 
 ## 听歌猜和弦的题库格式
 

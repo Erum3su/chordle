@@ -119,6 +119,10 @@ input.num{width:5.5em;font-family:var(--mono)}
 input.wide{width:100%;font-family:var(--display);font-weight:900;font-size:1.1rem}
 select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 .names{font-family:var(--mono);font-size:.85rem;color:var(--muted)}
+.tprog{display:flex;align-items:center;gap:10px}
+.tbar{flex:1;max-width:420px;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.tbar b{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+.tprog .note{font-family:var(--mono);min-width:3.5em}
 .chk{display:inline-flex;gap:6px;align-items:center;font-size:.88rem;cursor:pointer}
 footer{font-size:.75rem;color:var(--muted);text-align:center}
 @media (max-width:480px){h1{font-size:1.6rem}.pal button{min-width:46px;padding:6px 4px}.slot{min-width:46px}}
@@ -186,6 +190,7 @@ footer{font-size:.75rem;color:var(--muted);text-align:center}
         <button type="button" class="btn" id="transcribe" data-t="transcribe"></button>
         <label class="chk"><input type="checkbox" id="hostPlays"><span data-t="hostPlays"></span></label>
       </div>
+      <div class="tprog" id="tProg" hidden><div class="tbar"><b id="tFill"></b></div><span class="note" id="tLbl"></span></div>
       <div id="answerBox" hidden>
         <div class="row">
           <span class="label" data-t="keyL"></span>
@@ -559,65 +564,119 @@ function audition(){
   const f = makeFrame(playerUrl({bvid:P.video.bvid, page:+$('chPage').value || 1}, b.start, true)); f.className = 'preview';
   box.appendChild(f);
 }
-// Chords for the whole song: the shared cache first, else download the audio through /api/audio and
-// work them out here in the browser (then offer the result to the cache for the next host).
-// The audio is only read into memory for the analysis, never saved. First straight from Bilibili's CDN
-// (the server just looks up the addresses), then, if the CDN refuses this browser, through /api/audio.
+// The audio is only read into memory for the analysis, never saved: straight from Bilibili's CDN
+// (the server just looks up the addresses), or through /api/audio if the CDN refuses this browser.
 // Bilibili's CDN refuses plain or open-ended requests but serves bounded byte ranges, so read in 4 MB pieces.
-async function rangedGet(u){
-  const CH = 4 << 20, parts = []; let pos = 0, total = Infinity;
+async function rangedGet(u, onProgress){
+  const CH = 1 << 20, parts = []; let pos = 0, total = Infinity;
   while(pos < total && pos < 64 << 20){
     const a = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit', headers:{Range:`bytes=${pos}-${pos + CH - 1}`}});
     if(a.status !== 206 && a.status !== 200) throw new Error('cdn ' + a.status);
     const b = new Uint8Array(await a.arrayBuffer()); parts.push(b); pos += b.length;
     const m = /\/(\d+)$/.exec(a.headers.get('content-range') || '');
     total = a.status === 200 ? pos : m ? +m[1] : pos;
+    if(onProgress) onProgress(Math.min(1, pos / total));
     if(!b.length) break;
   }
   const out = new Uint8Array(pos); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
   return out.buffer;
 }
-async function readAudio(bvid, page){
+// Just the clip: Bilibili's audio is fragmented MP4 (~5 s fragments). Read the init section and the segment
+// index (sidx), then only the fragments that cover [start, end]. Returns {bytes, offset} where offset is the
+// song time at which the decoded audio begins.
+function parseSidx(buf, at){
+  const dv = new DataView(buf.buffer, buf.byteOffset + at), ver = dv.getUint8(8);
+  let o = 16; const scale = dv.getUint32(12);
+  let ept, first;
+  if(ver === 0){ ept = dv.getUint32(o); first = dv.getUint32(o + 4); o += 8; } else { ept = Number(dv.getBigUint64(o)); first = Number(dv.getBigUint64(o + 8)); o += 16; }
+  o += 2; const n = dv.getUint16(o); o += 2;
+  const segs = []; let t = ept, off = first;
+  for(let i = 0; i < n; i++){ const size = dv.getUint32(o) & 0x7fffffff, dur = dv.getUint32(o + 4); o += 12; segs.push({off, size, t0:t / scale, t1:(t + dur) / scale}); off += size; t += dur; }
+  return segs;
+}
+async function readClipFrom(u, seg, start, end, onProgress){
+  const [i0, i1] = String(seg.init).split('-').map(Number), [x0, x1] = String(seg.index).split('-').map(Number);
+  if(!(x1 > x0) || !(i1 >= i0)) throw new Error('no index');
+  const get = async (a, b) => {
+    const r = await fetch(u, {referrerPolicy:'no-referrer', credentials:'omit', headers:{Range:`bytes=${a}-${b}`}});
+    if(r.status !== 206 && r.status !== 200) throw new Error('cdn ' + r.status);
+    const buf = new Uint8Array(await r.arrayBuffer());
+    return r.status === 200 ? buf.slice(a, b + 1) : buf;
+  };
+  const head = await get(0, x1);
+  if(onProgress) onProgress(0.2);
+  const segs = parseSidx(head, x0).map(s => ({...s, off:s.off + x1 + 1}));
+  const pick = segs.filter(s => s.t1 > start - 2 && s.t0 < end + 2);
+  if(!pick.length) throw new Error('clip outside the song');
+  const body = await get(pick[0].off, pick[pick.length - 1].off + pick[pick.length - 1].size - 1);
+  if(onProgress) onProgress(1);
+  const init = head.slice(i0, i1 + 1), out = new Uint8Array(init.length + body.length);
+  out.set(init); out.set(body, init.length);
+  return {bytes:out.buffer, offset:pick[0].t0};
+}
+async function readAudio(bvid, page, onProgress, clip){
   const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}&urls=1`);
   const j = await r.json().catch(() => ({}));
   if(j.error === 'too_long') throw new Error('too_long');
+  if(clip && j.segment && j.segment.index){
+    for(const u of (r.ok && Array.isArray(j.urls) ? j.urls : [])){
+      try{ return await readClipFrom(u, j.segment, clip.start, clip.end, onProgress); }catch(e){ console.warn('clip read', e); }
+    }
+  }
   for(const u of (r.ok && Array.isArray(j.urls) ? j.urls : [])){
-    try{ return await rangedGet(u); }catch(e){}
+    try{ return {bytes:await rangedGet(u, onProgress), offset:0}; }catch(e){}
   }
   const a = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
   if(!a.ok){ const e = await a.json().catch(() => ({})); console.warn('audio', e); throw new Error(e.error === 'too_long' ? 'too_long' : 'audio'); }
-  return a.arrayBuffer();
+  const len = +a.headers.get('content-length') || 0;
+  if(!len || !a.body || !a.body.getReader) return {bytes:await a.arrayBuffer(), offset:0};
+  const rd = a.body.getReader(), parts = []; let got = 0;
+  for(;;){ const {done, value} = await rd.read(); if(done) break; parts.push(value); got += value.length; if(onProgress) onProgress(Math.min(1, got / len)); }
+  const out = new Uint8Array(got); let o = 0; parts.forEach(b => { out.set(b, o); o += b.length; });
+  return {bytes:out.buffer, offset:0};
 }
-async function getChords(bvid, page, cid, note){
+// Chords for the chosen clip only (with a little margin): the shared cache first, else read and analyse that stretch.
+async function getChords(bvid, page, cid, clip, note){
   try{
-    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid})});
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid, start:clip.start, end:clip.end})});
     if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
   }catch(e){}
-  note(L('正在读取音频…', 'Reading the audio…'));
-  const bytes = await readAudio(bvid, page);
-  note(L('正在识别和弦…', 'Working out the chords…'));
+  // progress: reading 0–45 %, decoding 45–50 %, analysis 50–100 %
+  note(L('正在读取音频…', 'Reading the audio…'), 0);
+  const {bytes, offset} = await readAudio(bvid, page, k => note(L('正在读取音频…', 'Reading the audio…'), k * 0.45), clip);
+  note(L('正在解码音频…', 'Decoding the audio…'), 0.45);
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
   const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
   ctx.close && ctx.close();
-  const res = await window.ChordRecog.recognize(buf, k => note(L(`正在识别和弦… ${Math.round(k * 100)}%`, `Working out the chords… ${Math.round(k * 100)}%`)));
-  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, engine:res.engine, cached:false};
+  note(L('正在识别和弦…', 'Working out the chords…'), 0.5);
+  const res = await window.ChordRecog.recognize(buf, k => note(L('正在识别和弦…', 'Working out the chords…'), 0.5 + k * 0.5));
+  const chords = res.chords.map(([a, b, l]) => [+(a + offset).toFixed(2), +(b + offset).toFixed(2), l]);
+  const out = {bvid, page, start:clip.start, end:clip.end, key:res.key, mode:res.mode, chords, engine:res.engine, cached:false};
   fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
   return out;
 }
 async function transcribe(){
   if(!P.video) return;
   const page = +$('chPage').value || 1, page0 = P.video.pages.find(p => p.page === page);
-  const note = t => { $('goNote').textContent = t; };
-  $('ansNote').textContent = ''; note(L('正在扒和弦…', 'Getting the chords…'));
+  const note = (t, k) => {
+    $('goNote').textContent = t;
+    if(k == null) return;
+    $('tProg').hidden = false; $('tFill').style.width = (k * 100).toFixed(1) + '%'; $('tLbl').textContent = Math.round(k * 100) + '%';
+  };
+  $('ansNote').textContent = ''; note(L('正在扒和弦…', 'Getting the chords…'), 0);
+  if(window.ChordRecog && window.ChordRecog.preload) window.ChordRecog.preload();
   $('transcribe').disabled = true;
   try{
-    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, note);
+    const clip = clipBounds();
+    if(!clip) throw new Error('bounds');
+    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, clip, note);
     note(P.chords.cached ? L('（用的是缓存结果）识别不一定准，开局前请核对。', '(from cache) Recognition can be off; check before starting.') : L('识别不一定准，开局前请核对。', 'Recognition can be off; check before starting.'));
   }catch(e){
     P.chords = null;
     note(e && e.message === 'too_long' ? L('视频太长（超过 15 分钟），换一个只有这首歌的视频。', 'That video is too long (over 15 min). Pick one with just the song.') : e && e.message === 'audio' ? L('B 站不让读取这个视频的音频，换一个视频试试，或手动填级数。', 'Bilibili refused the audio for this video. Try another upload, or type the numerals in.') : L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'));
   }
   $('transcribe').disabled = false;
+  $('tProg').hidden = true;
   fillAnswer(true);
 }
 // Turn the recognised chords for the chosen clip into numerals (key from the recogniser, else a guess).
@@ -887,7 +946,15 @@ $('q').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefaul
 $('random').onclick = randomFromBank;
 $('audition').onclick = audition;
 $('transcribe').onclick = transcribe;
-$('chStart').onchange = $('chLen').onchange = () => { if(P.chords) fillAnswer(true); };
+// The chords cover only the clip that was analysed; a different clip needs another pass.
+$('chStart').onchange = $('chLen').onchange = () => {
+  const b = clipBounds();
+  if(!P.chords || !b) return;
+  if(P.chords.start != null && (b.start < P.chords.start - 0.5 || b.end > P.chords.end + 0.5)){
+    P.chords = null; P.segs = null; $('ansIn').value = ''; $('answerBox').hidden = true;
+    $('goNote').textContent = L('片段改了，请重新“扒和弦”。', 'The clip changed. Press “Get chords” again.');
+  } else fillAnswer(true);
+};
 $('chPage').onchange = () => { P.chords = null; $('ansIn').value = ''; $('answerBox').hidden = true; };
 $('keySel').onchange = $('modeSel').onchange = () => fillAnswer(false);
 $('ansIn').oninput = () => { P.segs = null; checkAnswer(); };
