@@ -88,7 +88,7 @@ module.exports = async (req, res) => {
     if (hasRedis() && chords.length) await redis([['SET', ck, JSON.stringify(result), 'EX', CHORDS_TTL_S]]);
     res.json({ ...result, cached: false });
   } catch (e) {
-    res.status(502).json({ error: 'upstream' });
+    res.status(502).json({ error: 'upstream', detail: String(e && e.message || e).slice(0, 120) });
   }
 };
 module.exports.config = { maxDuration: 60 };

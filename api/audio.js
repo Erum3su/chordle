@@ -51,10 +51,11 @@ module.exports = async (req, res) => {
 
   // The signed CDN URL comes with backups on other hosts; use the first that answers.
   const urls = [track.baseUrl || track.base_url, ...(track.backupUrl || track.backup_url || [])].filter(Boolean);
+  const tried = [];
   for (const u of urls) {
     let r;
-    try { r = await fetch(u, { headers: HEADERS }); } catch (e) { continue; }
-    if (!r.ok || !r.body) continue;
+    try { r = await fetch(u, { headers: HEADERS }); } catch (e) { tried.push(new URL(u).host + ' ' + (e.cause && e.cause.code || e.message)); continue; }
+    if (!r.ok || !r.body) { tried.push(new URL(u).host + ' ' + r.status); continue; }
     res.statusCode = 200;
     res.setHeader('Content-Type', 'audio/mp4');
     if (r.headers.get('content-length')) res.setHeader('Content-Length', r.headers.get('content-length'));
@@ -65,6 +66,6 @@ module.exports = async (req, res) => {
     return;
   }
   res.setHeader('Cache-Control', 'no-store');
-  res.status(502).json({ error: 'cdn' });
+  res.status(502).json({ error: 'cdn', tried });
 };
 module.exports.config = { maxDuration: 60 };
