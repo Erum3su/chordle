@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "about": "听歌猜和弦的题库。每首歌一段片段：B 站视频 bvid（多 P 视频用 page），片段起止秒数，调，和这段的和弦级数进行。字段说明见 README。verified=false 表示起止时间和级数还没人工核对过。",
+  "songs": [
+    {
+      "id": "demo-qingtian-chorus",
+      "title": "晴天（副歌）",
+      "artist": "周杰伦",
+      "bvid": "BV1V4AZeHEDS",
+      "page": 1,
+      "start": 98,
+      "end": 112,
+      "key": "G",
+      "mode": "major",
+      "progression": ["IV", "V", "iii", "vi", "ii", "V", "I"],
+      "accept": [],
+      "difficulty": 3,
+      "verified": false,
+      "source": "placeholder"
+    },
+    {
+      "id": "placeholder-axis-1",
+      "title": "占位：I–V–vi–IV 示例",
+      "artist": "",
+      "bvid": "",
+      "page": 1,
+      "start": 0,
+      "end": 12,
+      "key": "C",
+      "mode": "major",
+      "progression": ["I", "V", "vi", "IV"],
+      "accept": [],
+      "difficulty": 1,
+      "verified": false,
+      "source": "placeholder"
+    },
+    {
+      "id": "placeholder-royal-road",
+      "title": "占位：王道进行示例",
+      "artist": "",
+      "bvid": "",
+      "page": 1,
+      "start": 0,
+      "end": 12,
+      "key": "D",
+      "mode": "major",
+      "progression": ["IV", "V", "iii", "vi"],
+      "accept": [],
+      "difficulty": 2,
+      "verified": false,
+      "source": "placeholder"
+    }
+  ]
+}

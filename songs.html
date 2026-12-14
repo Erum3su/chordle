@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>听歌猜和弦 · Chordle</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#9e2236">
+<meta name="description" content="听一段流行歌，猜出它的和弦进行（级数）。开房间和朋友比谁先答对。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@500;700&display=swap">
+<script src="/room-client.js"></script>
+<script src="/chord-recog.js" defer></script>
+<style>
+/* Same tokens as the main Chordle page so the pages read as one site */
+:root{
+  --bg:#eceef2; --panel:#f8f9fb; --fg:#1b1e26; --muted:#646a78; --line:#d4d8e0;
+  --accent:#9e2236; --accent-fg:#ffffff;
+  --ok:#3a9a58; --near:#d6a11d; --bad:#d0453f; --sel:#2f6bd8;
+  --display:"Noto Serif SC","Songti SC",Georgia,serif;
+  --body:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#121419; --panel:#1b1e25; --fg:#e8eaef; --muted:#9aa0ad; --line:#2d313b;
+  --accent:#e05a70; --accent-fg:#1a0b0f;
+  --ok:#47b06a; --near:#e2b23a; --bad:#ef6a5f; --sel:#5b93f0;
+  color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.55;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.wrap{max-width:820px;margin:0 auto;padding-inline:16px;padding-block:18px 32px;display:flex;flex-direction:column;gap:14px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-family:var(--display);font-weight:900;font-size:2rem;margin:0;letter-spacing:.01em;line-height:1.1}
+h1 small{display:block;font-family:var(--body);font-weight:500;font-size:.8rem;color:var(--muted);letter-spacing:.12em;margin-top:4px}
+.hbtns{display:flex;gap:8px;align-items:center}
+.hbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:8px;padding:5px 12px;font:inherit;font-size:.85rem;font-weight:500;cursor:pointer;text-decoration:none}
+.hbtn:hover{border-color:var(--muted)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap}
+.label{font-size:.75rem;letter-spacing:.12em;color:var(--muted);min-width:4.5em}
+.note{font-size:.82rem;color:var(--muted)}
+.note.bad{color:var(--bad)}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:8px;padding:8px 18px;font:inherit;font-weight:500;cursor:pointer}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.linkbtn{border:0;background:none;color:var(--muted);font:inherit;font-size:.85rem;text-decoration:underline;cursor:pointer;padding:0}
+.code{font-family:var(--mono);font-weight:700;font-size:1rem;color:var(--fg);text-decoration:none}
+input[type=text]{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);width:9em}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--near);margin-right:6px;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.3}}
+
+/* The Bilibili player sits underneath an opaque cover so its title (and the end-screen suggestions) never show.
+   The cover lets clicks through to the middle of the player (play/pause), but two transparent strips
+   catch clicks on the top bar (title link) and the bottom bar (seek bar, link out to bilibili.com). */
+#keyHint{font-size:1rem;color:var(--fg);font-weight:500}
+.stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#000}
+.stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.stage .guard{position:absolute;left:0;right:0;z-index:1}
+.stage .guard.top{top:0;height:22%}
+.stage .guard.bottom{bottom:0;height:22%}
+.cover{position:absolute;inset:0;z-index:2;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  background:radial-gradient(circle at 50% 45%,#2a2f3a 0,#14161b 70%);color:#e8eaef;text-align:center;padding:12px}
+.disc{width:34%;max-width:200px;aspect-ratio:1;border-radius:50%;background:repeating-radial-gradient(circle,#111 0 2px,#1d1d1f 2px 4px);
+  box-shadow:0 0 0 2px #333,0 8px 30px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center}
+.disc i{width:32%;aspect-ratio:1;border-radius:50%;background:var(--accent);box-shadow:inset 0 0 0 4px rgba(255,255,255,.15)}
+.cover.spin .disc{animation:spin 2.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.cover .cap{font-size:.9rem;opacity:.85}
+.bar{width:60%;max-width:320px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);overflow:hidden}
+.bar b{display:block;height:100%;width:0;background:var(--accent)}
+
+/* answer */
+.slots{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;min-height:52px}
+.slot{min-width:58px;height:48px;border:2px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;
+  font-family:var(--display);font-weight:900;font-size:1.25rem}
+.slot.f{border-style:solid;border-color:var(--fg)}
+.slot.cur{border-color:var(--sel)}
+.pal{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.pal button{min-width:54px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:7px 8px;font-family:var(--display);font-weight:900;font-size:1.05rem;cursor:pointer}
+.pal button:hover{border-color:var(--muted)}
+.pal.ext button{font-size:.92rem;color:var(--muted)}
+.acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.tries{display:flex;flex-direction:column;gap:4px;align-items:center;font-family:var(--display);font-weight:900}
+.tries .ok{color:var(--ok)} .tries .bad{color:var(--bad);text-decoration:line-through;opacity:.8}
+.reveal{border-left:4px solid var(--accent);padding:6px 12px;background:var(--bg);border-radius:6px}
+.reveal h3{margin:0;font-family:var(--display);font-size:1.15rem}
+.reveal .prog{font-family:var(--display);font-weight:900;font-size:1.2rem}
+.reveal .names{font-family:var(--mono);font-size:.85rem;color:var(--muted)}
+
+/* scoreboard */
+.lb{display:flex;flex-direction:column;gap:4px}
+.lbr{display:flex;align-items:center;gap:10px;padding:5px 10px;border-radius:8px;background:var(--bg)}
+.lbr .nm{flex:1;font-weight:500}
+.lbr .nm small{color:var(--muted);font-weight:400;margin-left:6px}
+.lbr .st{font-size:.8rem;color:var(--muted)}
+.lbr .st.ok{color:var(--ok)}
+.lbr .sc{font-family:var(--mono);font-weight:700;min-width:2em;text-align:right}
+.lbr.me{box-shadow:inset 0 0 0 1px var(--sel)}
+/* keyboard */
+.kbwrap{display:flex;flex-direction:column;gap:8px;align-items:center}
+.kb{position:relative;display:flex;height:120px;width:100%;max-width:560px;user-select:none;-webkit-user-select:none;touch-action:none}
+.kb .w{flex:1;border:1px solid var(--line);border-radius:0 0 6px 6px;background:#fff;position:relative;display:flex;align-items:flex-end;justify-content:center;font-size:.65rem;color:#888;padding-bottom:4px;cursor:pointer}
+.kb .b{position:absolute;top:0;height:62%;background:#1b1e26;border-radius:0 0 4px 4px;z-index:1;cursor:pointer}
+.kb .on{background:var(--sel)!important;color:#fff}
+.lbr.gone{opacity:.5}
+/* host's picker */
+.results{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto}
+.res{display:flex;gap:10px;align-items:center;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:5px 8px;font:inherit;text-align:left;cursor:pointer}
+.res:hover,.res[aria-pressed="true"]{border-color:var(--sel)}
+.res img{width:72px;aspect-ratio:16/10;object-fit:cover;border-radius:4px;flex:none;background:var(--line)}
+.res b{font-weight:500;font-size:.9rem;display:block}
+.res small{color:var(--muted);font-size:.75rem}
+.preview{width:100%;max-width:480px;aspect-ratio:16/9;border:0;border-radius:8px;background:#000}
+input.num{width:5.5em;font-family:var(--mono)}
+input.wide{width:100%;font-family:var(--display);font-weight:900;font-size:1.1rem}
+select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+.names{font-family:var(--mono);font-size:.85rem;color:var(--muted)}
+.chk{display:inline-flex;gap:6px;align-items:center;font-size:.88rem;cursor:pointer}
+footer{font-size:.75rem;color:var(--muted);text-align:center}
+@media (max-width:480px){h1{font-size:1.6rem}.pal button{min-width:46px;padding:6px 4px}.slot{min-width:46px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span data-t="title"></span><small data-t="sub"></small></h1>
+    <div class="hbtns">
+      <button type="button" class="hbtn" id="langBtn"></button>
+      <a class="hbtn" href="/" data-t="back"></a>
+    </div>
+  </header>
+
+  <!-- lobby: create / join a room, or play alone -->
+  <section class="panel" id="lobby">
+    <div class="row">
+      <span class="label" data-t="nickL"></span>
+      <input type="text" id="nick" maxlength="12" autocomplete="off">
+    </div>
+    <div class="row">
+      <button type="button" class="btn primary" id="create" data-t="create"></button>
+      <input type="text" id="codeIn" inputmode="numeric" maxlength="4" autocomplete="off">
+      <button type="button" class="btn" id="join" data-t="join"></button>
+      <button type="button" class="linkbtn" id="solo" data-t="solo"></button>
+    </div>
+    <div class="note" id="lobbyNote"></div>
+  </section>
+
+  <!-- in a room -->
+  <section class="panel" id="live" hidden>
+    <div class="row">
+      <span id="roomLbl"></span>
+      <span class="note" id="status"></span>
+      <span class="note" id="roundLbl"></span>
+      <span style="flex:1"></span>
+      <button type="button" class="btn primary" id="next" hidden></button>
+      <button type="button" class="btn" id="endNow" hidden data-t="endNow"></button>
+      <button type="button" class="btn" id="leave" data-t="leave"></button>
+    </div>
+    <div class="note" id="msg" aria-live="polite"></div>
+  </section>
+
+  <!-- host only, between songs: choose what everyone hears -->
+  <section class="panel" id="pick" hidden>
+    <div class="row">
+      <span class="label" data-t="pickL"></span>
+      <input type="text" id="q" style="flex:1;min-width:10em" autocomplete="off">
+      <button type="button" class="btn" id="search" data-t="search"></button>
+      <button type="button" class="btn" id="random" data-t="random"></button>
+    </div>
+    <div class="note" id="pickNote"></div>
+    <div class="results" id="results"></div>
+    <div id="chosen" hidden>
+      <div class="row"><b id="chTitle"></b><select id="chPage" hidden></select></div>
+      <div class="row">
+        <span class="label" data-t="clipL"></span>
+        <input type="text" class="num" id="chStart" value="0:30"> <span class="note" data-t="lenL"></span>
+        <input type="number" class="num" id="chLen" value="15" min="4" max="60">
+        <button type="button" class="btn" id="audition" data-t="audition"></button>
+      </div>
+      <div id="previewBox"></div>
+      <div class="row">
+        <button type="button" class="btn" id="transcribe" data-t="transcribe"></button>
+        <label class="chk"><input type="checkbox" id="hostPlays"><span data-t="hostPlays"></span></label>
+      </div>
+      <div id="answerBox" hidden>
+        <div class="row">
+          <span class="label" data-t="keyL"></span>
+          <select id="keySel"></select>
+          <select id="modeSel"><option value="major"></option><option value="minor"></option></select>
+        </div>
+        <input type="text" class="wide" id="ansIn" autocomplete="off" spellcheck="false">
+        <div class="names" id="ansNames"></div>
+        <div class="note" id="ansNote"></div>
+      </div>
+      <div class="row">
+        <button type="button" class="btn primary" id="go" data-t="go"></button>
+        <button type="button" class="btn" id="saveBank" data-t="saveBank" hidden></button>
+        <span class="note" id="goNote"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="game" hidden>
+    <div class="stage" id="stage">
+      <div class="guard top"></div><div class="guard bottom"></div>
+      <div class="cover" id="cover"><div class="disc"><i></i></div><div class="cap" id="cap"></div><div class="bar"><b id="barFill"></b></div></div>
+    </div>
+    <div class="row" style="justify-content:center">
+      <button type="button" class="btn" id="replay" data-t="replay"></button>
+      <span class="note" id="keyHint"></span>
+    </div>
+    <div class="slots" id="slots"></div>
+    <div class="pal" id="pal"></div>
+    <div class="pal ext" id="palExt"></div>
+    <div class="kbwrap">
+      <div class="row" style="justify-content:center">
+        <label class="chk"><input type="checkbox" id="sound" checked><span data-t="sound"></span></label>
+        <button type="button" class="btn" id="hearMine" data-t="hearMine"></button>
+      </div>
+      <div class="kb" id="kb"></div>
+    </div>
+    <div class="acts">
+      <button type="button" class="btn" id="back" data-t="del"></button>
+      <button type="button" class="btn" id="clear" data-t="clear"></button>
+      <button type="button" class="btn primary" id="submit" data-t="submit"></button>
+    </div>
+    <div class="tries" id="tries"></div>
+    <div class="reveal" id="reveal" hidden></div>
+  </section>
+
+  <section class="panel" id="board" hidden>
+    <div class="row"><span class="label" data-t="scoreL"></span><span class="note" data-t="rules"></span></div>
+    <div class="lb" id="lb"></div>
+  </section>
+
+  <footer data-t="foot"></footer>
+</div>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+let LANG = (() => { try{ const v = localStorage.getItem('chordle:lang'); if(v === 'zh' || v === 'en') return v; }catch(e){} return /^zh/i.test(navigator.language || '') ? 'zh' : 'en'; })();
+const L = (zh, en) => LANG === 'en' ? en : zh;
+const T = {
+  title: ['听歌猜和弦', 'Name That Progression'],
+  sub: ['搜一首歌，现场扒和弦，比谁先猜中', 'Pick a song, get its chords, race to name them'],
+  back: ['← 回 Chordle', '← Chordle'],
+  nickL: ['昵称', 'Name'],
+  create: ['创建房间', 'Create room'],
+  join: ['加入', 'Join'],
+  solo: ['一个人练习', 'Practice alone'],
+  endNow: ['公布答案', 'Reveal'],
+  leave: ['离开', 'Leave'],
+  replay: ['再听一遍', 'Play again'],
+  del: ['⌫ 删除', '⌫ Delete'],
+  clear: ['清空', 'Clear'],
+  submit: ['提交', 'Submit'],
+  scoreL: ['积分', 'Scores'],
+  rules: ['每首歌最先答对的人 +1 分，每人最多 3 次。出题的人不参与这一首。', 'First correct answer scores 1, up to 3 tries each. Whoever picked the song sits it out.'],
+  pickL: ['出题', 'Pick'],
+  search: ['搜 B 站', 'Search Bilibili'],
+  random: ['题库随机一首', 'Random from bank'],
+  clipL: ['片段', 'Clip'],
+  lenL: ['从这里开始，长度（秒）', 'start, length (s)'],
+  audition: ['试听', 'Preview'],
+  transcribe: ['扒和弦', 'Get chords'],
+  hostPlays: ['我也要猜（不看答案直接开局）', 'I’m playing too (start without seeing the answer)'],
+  keyL: ['调', 'Key'],
+  go: ['开局', 'Start this song'],
+  saveBank: ['存进题库', 'Save to bank'],
+  sound: ['点级数时弹出这个和弦', 'Play the chord when I tap a numeral'],
+  hearMine: ['▶ 弹一遍我的答案', '▶ Play my answer'],
+  foot: ['音源来自 B 站嵌入播放器，播放器标题被遮住以免剧透。用级数作答：大写是大三和弦，小写是小三和弦，° 是减三和弦。', 'Audio plays from the embedded Bilibili player, its title covered so it doesn’t give the song away. Answer in Roman numerals: upper case major, lower case minor, ° diminished.'],
+};
+
+// ---------- tunables ----------
+const MAX_TRIES = 3;
+const POINTS_FIRST = 1;        // what the first correct answer scores
+const ANSWER_SECONDS = 25;     // after the clip ends, how long the host waits before revealing
+const LOAD_LAG_MS = 1500;      // the player needs a moment after the iframe loads before sound starts
+const LOAD_TIMEOUT_MS = 8000;  // if the iframe never reports "load", assume it's playing after this
+const MIN_CHORD_S = 0.45;      // recognised chords shorter than this are treated as noise
+const ROOM_PREFIX = 'sg-';     // keeps these rooms apart from the chord-versus rooms ("vs-")
+
+// ---------- numerals and chord names ----------
+const MAIN = ['I', 'ii', 'iii', 'IV', 'V', 'vi', 'vii°'];
+const EXT = ['i', 'II', 'III', 'iv', 'v', 'VI', 'bII', 'bIII', 'bVI', 'bVII', '#iv°'];
+const ALL = new Set([...MAIN, ...EXT]);
+const RN_RE = /^([b#]?)(VII|III|IV|VI|II|V|I|vii|iii|iv|vi|ii|v|i)(°|\+)?$/;
+const norm = t => String(t).trim().replace(/♭/g, 'b').replace(/♯/g, '#').replace(/(dim|o)$/, '°');
+const seqKey = seq => seq.map(norm).join('-');
+const show = rn => rn.replace(/^b/, '♭').replace(/^#/, '♯');
+const DEG = {I:0, II:2, III:4, IV:5, V:7, VI:9, VII:11};
+const NOTES_S = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'], NOTES_F = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+const KEYS = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+const pcOf = n => { const a = NOTES_S.indexOf(n); return a >= 0 ? a : NOTES_F.indexOf(n); };
+function chordName(key, rn){
+  const m = RN_RE.exec(norm(rn)), tonic = pcOf(key);
+  if(!m || tonic < 0) return rn;
+  const pc = (tonic + DEG[m[2].toUpperCase()] + (m[1] === 'b' ? -1 : m[1] === '#' ? 1 : 0) + 12) % 12;
+  const flats = /b/.test(key) || key === 'F' || m[1] === 'b';
+  const qual = m[3] === '°' ? 'dim' : m[3] === '+' ? 'aug' : m[2] === m[2].toLowerCase() ? 'm' : '';
+  return (flats ? NOTES_F : NOTES_S)[pc] + qual;
+}
+// "C:maj", "A:min7", "F#:dim", "Am", "Bbm7", "C/E", "N" → {pc, q:'maj'|'min'|'dim'|'aug'} or null
+function parseChord(label){
+  const m = /^([A-G])([b#]?)(?::)?([^/]*)/.exec(String(label || '').trim());
+  if(!m) return null;
+  const pc = (NOTES_S.indexOf(m[1]) + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12, t = m[3];
+  const q = /dim|°|^o/.test(t) ? 'dim' : /aug|\+/.test(t) ? 'aug' : /^(min|m(?!aj))/.test(t) ? 'min' : 'maj';
+  return {pc, q};
+}
+const ROMAN = ['I','bII','II','bIII','III','IV','#IV','V','bVI','VI','bVII','VII'];
+function toNumeral(c, tonic){
+  const r = ROMAN[(c.pc - tonic + 12) % 12], acc = /^[b#]/.test(r) ? r[0] : '', base = acc ? r.slice(1) : r;
+  return c.q === 'min' ? acc + base.toLowerCase() : c.q === 'dim' ? acc + base.toLowerCase() + '°' : c.q === 'aug' ? acc + base + '+' : acc + base;
+}
+// The chords heard between start and end, with very short ones dropped and repeats merged.
+function segmentChords(chords, start, end){
+  const out = [];
+  chords.forEach(([a, b, lab]) => {
+    const s = Math.max(a, start), e = Math.min(b, end), c = parseChord(lab);
+    if(!c || e - s < MIN_CHORD_S) return;
+    const last = out[out.length - 1];
+    if(last && last.pc === c.pc && last.q === c.q) last.dur += e - s;
+    else out.push({...c, dur:e - s});
+  });
+  return out;
+}
+// When the recogniser gives no key: the major key whose diatonic triads cover most of the clip's time.
+function guessKey(segs){
+  const DIA = [[0,'maj'],[2,'min'],[4,'min'],[5,'maj'],[7,'maj'],[9,'min'],[11,'dim']];
+  let best = 0, bestScore = -1;
+  for(let t = 0; t < 12; t++){
+    let sc = 0;
+    segs.forEach(c => { if(DIA.some(([iv, q]) => (t + iv) % 12 === c.pc && q === c.q)) sc += c.dur; if(c.pc === t && c.q === 'maj') sc += c.dur * 0.3; });
+    if(sc > bestScore){ bestScore = sc; best = t; }
+  }
+  return KEYS[best];
+}
+const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const parseTime = v => { const p = String(v).trim().split(':').map(Number); return p.some(isNaN) ? NaN : p.reduce((a, x) => a * 60 + x, 0); };
+
+// ---------- answer hiding ----------
+// While a song plays, the room only carries a salted hash of each accepted answer, so nobody can read
+// the answer out of the network traffic; the plain progression is published at the reveal.
+async function sha(text){
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('').slice(0, 24);
+}
+const answers = song => [song.progression].concat(Array.isArray(song.accept) ? song.accept : []).filter(a => Array.isArray(a) && a.length);
+
+// ---------- song bank ----------
+// data/songs.json (curated, shipped with the site) plus clips hosts saved from rooms (/api/chords?bank=1).
+let SONGS = [];
+const playable = () => SONGS.filter(s => s.bvid && Array.isArray(s.progression) && s.progression.length && s.end > s.start);
+const songsReady = Promise.all([
+  fetch('/data/songs.json', {cache:'no-cache'}).then(r => r.json()).then(j => j.songs || []).catch(() => []),
+  fetch('/api/chords?bank=1').then(r => r.ok ? r.json() : {songs:[]}).then(j => j.songs || []).catch(() => []),
+]).then(([a, b]) => { const ids = new Set(a.map(s => s.id)); SONGS = a.concat(b.filter(s => !ids.has(s.id))); });
+
+// ---------- game state ----------
+// Everything travels as room presence (absolute state, no events):
+//   everyone:  {v, g:'sg', nick, role, round, tries:[{ok, ms}], done}
+//   host also: {phase:'play'|'reveal', q:{bvid, page, start, end, n, salt, hashes}, song (only at reveal),
+//               dj (host picked the song and isn't answering), board:{peerId:{name, pts}}, last}
+// `ms` is measured on each player's own machine from when their clip started, so a slow connection
+// or a slow-loading player doesn't cost anyone the round.
+const G = {api:null, room:null, solo:false, code:'', host:false, round:0, q:null, song:null, phase:'idle', dj:false, board:{}, last:null,
+  tries:[], done:false, cur:[], t0:0, hostT0:0, used:new Set(), sawHost:false, hostT:0, offline:false};
+const cleanNick = v => String(v || '').replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁯﻿]/g, '').trim().slice(0, 12);
+const myNick = () => cleanNick($('nick').value) || L('玩家', 'Player');
+const myId = () => { const m = G.room && G.room.peers().find(p => p.isMe || p.sameTab); return m ? m.peer : 'me'; };
+const others = () => G.room ? G.room.peers().filter(p => !(p.isMe || p.sameTab) && p.presence && p.presence.g === 'sg') : [];
+const hostPeer = () => others().find(p => p.presence.role === 'host');
+const nameOf = p => (cleanNick(p.presence.nick) || L('玩家', 'Player')) + (p.presence.role === 'host' ? L('（房主）', ' (host)') : '');
+
+function publish(){
+  if(!G.room) return;
+  const me = {v:1, g:'sg', nick:myNick(), role:G.host ? 'host' : 'guest', round:G.round, tries:G.tries.map(t => ({ok:t.ok, ms:t.ms})), done:G.done};
+  if(G.host) Object.assign(me, {phase:G.phase, q:G.q, dj:G.dj, song:G.phase === 'reveal' ? G.song : null, board:G.board, last:G.last});
+  G.room.presence(me).catch(() => {});
+}
+
+// A room that only holds you: same code path as a real room, nothing leaves the page.
+function soloRoom(){
+  let mine = {}; const subs = new Set();
+  const peers = () => [{peer:'me', isMe:true, sameTab:true, kind:'viewer', presence:mine}];
+  return {
+    presence(p){ mine = {...mine, ...p}; setTimeout(() => subs.forEach(f => f({peers:peers()}))); return Promise.resolve(); },
+    peers, onPeers(f){ subs.add(f); return () => subs.delete(f); }, onConnection(){ return () => {}; },
+    leave(){ subs.clear(); return Promise.resolve(); },
+  };
+}
+
+// ---------- the clip ----------
+// The embed has no public control API: start comes from the `t` URL parameter, and the only reliable
+// stop is unloading the iframe when our own timer runs out.
+let clipTimer = 0, loadTimer = 0, barRaf = 0;
+function playerUrl(c, start, auto){
+  const q = new URLSearchParams({bvid:c.bvid, p:String(c.page || 1), t:String(Math.max(0, Math.floor(start))), autoplay:auto ? '1' : '0', danmaku:'0', high_quality:'1'});
+  return 'https://player.bilibili.com/player.html?' + q;
+}
+function makeFrame(src){
+  const f = document.createElement('iframe');
+  f.allow = 'autoplay; encrypted-media; fullscreen'; f.setAttribute('scrolling', 'no'); f.title = 'clip'; f.src = src;
+  return f;
+}
+function stopClip(){
+  clearTimeout(clipTimer); clearTimeout(loadTimer); cancelAnimationFrame(barRaf);
+  const f = $('stage').querySelector('iframe');
+  if(f){ f.src = 'about:blank'; f.remove(); }
+  $('cover').classList.remove('spin'); $('barFill').style.width = '0';
+  if(G.phase === 'play') $('cap').textContent = L('片段结束。可以“再听一遍”。', 'Clip over. Press “Play again” to hear it again.');
+}
+function playClip(first){
+  const c = G.q; if(!c) return;
+  stopClip();
+  const dur = (c.end - c.start) * 1000;
+  $('cap').textContent = L('加载中…', 'Loading…');
+  let started = false;
+  const begin = () => {
+    if(started) return; started = true; clearTimeout(loadTimer);
+    setTimeout(() => {
+      const t0 = performance.now();
+      if(first && !G.t0) G.t0 = t0;
+      $('cover').classList.add('spin');
+      $('cap').textContent = L('正在播放… 没声音的话点一下唱片', 'Playing… No sound? Click the record');
+      const tick = () => { const k = Math.min(1, (performance.now() - t0) / dur); $('barFill').style.width = (k * 100) + '%'; if(k < 1) barRaf = requestAnimationFrame(tick); };
+      tick();
+      clipTimer = setTimeout(stopClip, dur);
+    }, LOAD_LAG_MS);
+  };
+  const f = makeFrame(playerUrl(c, c.start, true));
+  f.addEventListener('load', begin, {once:true});
+  loadTimer = setTimeout(begin, LOAD_TIMEOUT_MS);
+  $('stage').insertBefore(f, $('stage').firstChild);
+}
+
+// ---------- rounds ----------
+function startRound(round, q){
+  G.round = round; G.q = q; G.phase = 'play'; G.tries = []; G.cur = []; G.t0 = 0;
+  G.done = !!(G.host && G.dj);
+  if(!G.host) G.song = null;
+  $('reveal').hidden = true; $('pick').hidden = true;
+  setMsg(G.host && G.dj ? L('你出的题，这一首你不参与，等大家作答。', 'You picked this one, so you sit it out.') : '');
+  playClip(true);
+  publish(); render();
+}
+// Host: start a round with a song object {bvid, page, start, end, key, mode, progression, accept, title, artist}.
+async function hostStart(song, dj){
+  const salt = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+  const hashes = await Promise.all(answers(song).map(a => sha(salt + '|' + seqKey(a))));
+  G.song = song; G.dj = !!dj; G.hostT0 = performance.now();
+  startRound(G.round + 1, {bvid:song.bvid, page:song.page || 1, start:song.start, end:song.end, key:song.key, mode:song.mode, n:song.progression.length, salt, hashes});
+}
+async function submit(){
+  if(G.phase !== 'play' || G.done || !G.q || G.cur.length !== G.q.n) return;
+  const seq = G.cur.slice(), ms = Math.round(performance.now() - (G.t0 || performance.now()));
+  G.cur = [];
+  const ok = (G.q.hashes || []).includes(await sha(G.q.salt + '|' + seqKey(seq)));
+  G.tries.push({seq, ok, ms});
+  if(ok || G.tries.length >= MAX_TRIES) G.done = true;
+  setMsg(ok ? L('答对了！等其他人…', 'Correct! Waiting for the others…') : G.done ? L('次数用完了，等公布答案。', 'Out of tries. Waiting for the reveal.') : L('不对，再试试。', 'Not quite. Try again.'), !ok && !G.done);
+  publish(); render();
+  if(G.host) hostCheck();
+}
+// Host only: end the round when everyone is done or time is up, award the point, publish the result.
+function hostCheck(force){
+  if(!G.host || G.phase !== 'play' || !G.song) return;
+  const ps = others().filter(p => p.presence.round === G.round);
+  const allDone = G.done && ps.every(p => p.presence.done) && (ps.length || !G.dj || G.solo);
+  const timeUp = G.hostT0 && performance.now() - G.hostT0 > (G.song.end - G.song.start + ANSWER_SECONDS) * 1000 + LOAD_LAG_MS;
+  if(!force && !allDone && !timeUp) return;
+  const field = (G.dj ? [] : [{peer:myId(), name:myNick(), tries:G.tries}]).concat(ps.map(p => ({peer:p.peer, name:cleanNick(p.presence.nick) || L('玩家', 'Player'),
+    tries:Array.isArray(p.presence.tries) ? p.presence.tries.slice(0, MAX_TRIES) : []})));
+  let win = null;
+  field.forEach(f => {
+    const b = G.board[f.peer] || (G.board[f.peer] = {name:f.name, pts:0});
+    b.name = f.name;
+    const hit = f.tries.find(t => t && t.ok);
+    if(hit){ const ms = Math.max(0, Number(hit.ms) || 0); if(!win || ms < win.ms) win = {peer:f.peer, name:f.name, ms}; }
+  });
+  if(win) G.board[win.peer].pts += POINTS_FIRST;
+  G.last = {round:G.round, winner:win ? win.peer : null, name:win ? win.name : '', ms:win ? win.ms : 0};
+  G.phase = 'reveal';
+  publish(); reveal(); render();
+}
+function reveal(){
+  stopClip();
+  G.phase = 'reveal';
+  const s = G.song, l = G.last;
+  $('cap').textContent = L('答案揭晓', 'Answer');
+  if(!s) return;
+  const box = $('reveal'); box.hidden = false; box.innerHTML = '';
+  const h = document.createElement('h3'); h.textContent = (s.title || s.bvid) + (s.artist ? ' · ' + s.artist : ''); box.appendChild(h);
+  const p = document.createElement('div'); p.className = 'prog'; p.textContent = s.progression.map(show).join(' – '); box.appendChild(p);
+  const n = document.createElement('div'); n.className = 'names';
+  n.textContent = L(`${s.key} ${s.mode === 'minor' ? '小调' : '大调'} · `, `${s.key} ${s.mode === 'minor' ? 'minor' : 'major'} · `) + s.progression.map(r => chordName(s.key, r)).join(' – ');
+  box.appendChild(n);
+  const w = document.createElement('div'); w.className = 'note';
+  w.textContent = !l || l.round !== G.round ? '' : !l.winner ? L('这首没人答对。', 'Nobody got this one.') :
+    l.winner === myId() ? L(`🏆 你最先答对（${(l.ms / 1000).toFixed(1)} 秒），+${POINTS_FIRST}`, `🏆 You were first (${(l.ms / 1000).toFixed(1)}s), +${POINTS_FIRST}`) :
+    L(`${l.name} 最先答对（${(l.ms / 1000).toFixed(1)} 秒），+${POINTS_FIRST}`, `${l.name} was first (${(l.ms / 1000).toFixed(1)}s), +${POINTS_FIRST}`);
+  box.appendChild(w);
+  if(s.verified === false){ const v = document.createElement('div'); v.className = 'note'; v.textContent = L('（这道题的答案没人核对过，可能不准）', '(Nobody has checked this answer; it may be off)'); box.appendChild(v); }
+  if(G.host){ $('saveBank').hidden = !(s.source === 'live'); }
+  setMsg(G.host ? L('在下面选下一首。', 'Pick the next song below.') : L('等房主出下一首…', 'Waiting for the host…'));
+}
+
+// ---------- host's picker ----------
+const P = {video:null, chords:null, key:'C', mode:'major'};
+function pickNote(t, bad){ $('pickNote').textContent = t; $('pickNote').className = 'note' + (bad ? ' bad' : ''); }
+async function doSearch(){
+  const q = $('q').value.trim(); if(!q) return;
+  pickNote(L('搜索中…', 'Searching…'));
+  $('results').innerHTML = '';
+  try{
+    const r = await fetch('/api/bili?q=' + encodeURIComponent(q));
+    if(!r.ok) throw 0;
+    const {results} = await r.json();
+    pickNote(results.length ? '' : L('没搜到。', 'Nothing found.'));
+    results.forEach(v => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'res';
+      const img = document.createElement('img'); img.src = v.pic + '@160w_100h_1c.webp'; img.alt = ''; img.referrerPolicy = 'no-referrer'; img.loading = 'lazy';
+      const t = document.createElement('div'); const tb = document.createElement('b'); tb.textContent = v.title;
+      const sm = document.createElement('small'); sm.textContent = `${v.author} · ${mmss(v.duration)}`; t.append(tb, sm);
+      b.append(img, t);
+      b.onclick = () => { $('results').querySelectorAll('.res').forEach(x => x.setAttribute('aria-pressed', x === b)); choose(v); };
+      $('results').appendChild(b);
+    });
+  }catch(e){ pickNote(L('搜索失败（服务器连不上 B 站）。', 'Search failed (the server couldn’t reach Bilibili).'), true); }
+}
+async function choose(v){
+  P.video = {bvid:v.bvid, title:v.title, author:v.author, duration:v.duration, pages:[{page:1, duration:v.duration}]};
+  P.chords = null; $('answerBox').hidden = true; $('ansIn').value = ''; $('goNote').textContent = '';
+  $('chosen').hidden = false; $('chTitle').textContent = v.title; $('chPage').hidden = true; $('previewBox').innerHTML = '';
+  try{
+    const r = await fetch('/api/bili?bvid=' + v.bvid);
+    if(r.ok){
+      const d = await r.json(); P.video.pages = d.pages && d.pages.length ? d.pages : P.video.pages;
+      const sel = $('chPage'); sel.innerHTML = '';
+      P.video.pages.forEach(p => { const o = document.createElement('option'); o.value = p.page; o.textContent = `P${p.page} ${p.part || ''}`; sel.appendChild(o); });
+      sel.hidden = P.video.pages.length < 2;
+    }
+  }catch(e){}
+  render();
+}
+function clipBounds(){
+  const start = parseTime($('chStart').value), len = Math.max(4, Math.min(60, Number($('chLen').value) || 15));
+  return isNaN(start) || start < 0 ? null : {start, end:start + len};
+}
+function audition(){
+  const b = clipBounds(); if(!P.video || !b) return;
+  const box = $('previewBox'); box.innerHTML = '';
+  const f = makeFrame(playerUrl({bvid:P.video.bvid, page:+$('chPage').value || 1}, b.start, true)); f.className = 'preview';
+  box.appendChild(f);
+}
+// Chords for the whole song: the shared cache first, else download the audio through /api/audio and
+// work them out here in the browser (then offer the result to the cache for the next host).
+async function getChords(bvid, page, cid, note){
+  try{
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({bvid, page, cid})});
+    if(r.ok){ const j = await r.json(); if(j.chords && j.chords.length) return j; }
+  }catch(e){}
+  note(L('正在下载音频…', 'Downloading the audio…'));
+  const r = await fetch(`/api/audio?bvid=${bvid}&page=${page}`);
+  if(!r.ok){ const j = await r.json().catch(() => ({})); throw new Error(j.error === 'too_long' ? 'too_long' : 'audio'); }
+  const bytes = await r.arrayBuffer();
+  note(L('正在识别和弦…', 'Working out the chords…'));
+  const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
+  const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
+  ctx.close && ctx.close();
+  const res = await window.ChordRecog.recognize(buf);
+  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, cached:false};
+  fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
+  return out;
+}
+async function transcribe(){
+  if(!P.video) return;
+  const page = +$('chPage').value || 1, page0 = P.video.pages.find(p => p.page === page);
+  const note = t => { $('goNote').textContent = t; };
+  $('ansNote').textContent = ''; note(L('正在扒和弦…', 'Getting the chords…'));
+  $('transcribe').disabled = true;
+  try{
+    P.chords = await getChords(P.video.bvid, page, page0 && page0.cid, note);
+    note(P.chords.cached ? L('（用的是缓存结果）识别不一定准，开局前请核对。', '(from cache) Recognition can be off; check before starting.') : L('识别不一定准，开局前请核对。', 'Recognition can be off; check before starting.'));
+  }catch(e){
+    P.chords = null;
+    note(e && e.message === 'too_long' ? L('视频太长（超过 15 分钟），换一个只有这首歌的视频。', 'That video is too long (over 15 min). Pick one with just the song.') : L('扒和弦失败，可以手动填级数。', 'Couldn’t get the chords. You can type the numerals in.'));
+  }
+  $('transcribe').disabled = false;
+  fillAnswer(true);
+}
+// Turn the recognised chords for the chosen clip into numerals (key from the recogniser, else a guess).
+function fillAnswer(fromChords){
+  const b = clipBounds();
+  if(fromChords && P.chords && b){
+    const segs = segmentChords(P.chords.chords || [], b.start, b.end);
+    P.key = P.chords.key || guessKey(segs); P.mode = P.chords.mode || 'major';
+    $('keySel').value = P.key; $('modeSel').value = P.mode;
+    P.segs = segs;
+    $('ansIn').value = segs.map(c => toNumeral(c, pcOf(P.key))).join(' - ');
+  } else if(fromChords) P.segs = null;
+  if(P.segs && !fromChords) $('ansIn').value = P.segs.map(c => toNumeral(c, pcOf($('keySel').value))).join(' - ');
+  $('answerBox').hidden = $('hostPlays').checked && !!P.chords;
+  checkAnswer();
+}
+function readAnswer(){ return $('ansIn').value.split(/[\s,–—\-]+/).map(norm).filter(Boolean); }
+function checkAnswer(){
+  const seq = readAnswer(), key = $('keySel').value;
+  const bad = seq.filter(x => !RN_RE.test(x)), off = seq.filter(x => RN_RE.test(x) && !ALL.has(x));
+  $('ansNames').textContent = seq.length && !bad.length ? seq.map(r => chordName(key, r)).join(' – ') : '';
+  $('ansNote').textContent = bad.length ? L(`看不懂：${bad.join(' ')}`, `Can’t read: ${bad.join(' ')}`) :
+    off.length ? L(`玩家的按钮里没有 ${off.join(' ')}，换成按钮里有的写法，否则没人能答对。`, `${off.join(' ')} isn’t on the answer buttons; nobody could enter it.`) :
+    seq.length > 12 ? L('和弦太多了，缩短片段会好猜一些。', 'That’s a lot of chords; a shorter clip is easier.') : '';
+  return !bad.length && !off.length && seq.length > 0 && seq.length <= 16 ? seq : null;
+}
+function go(){
+  const b = clipBounds();
+  if(!P.video || !b){ $('goNote').textContent = L('先选一首歌，填好起点。', 'Pick a song and a start time first.'); return; }
+  const seq = checkAnswer();
+  if(!seq){ $('answerBox').hidden = false; $('goNote').textContent = L('还没有答案：先“扒和弦”，或手动填级数，例如 I - V - vi - IV。', 'No answer yet: get the chords, or type numerals like I - V - vi - IV.'); return; }
+  const song = {id:`${P.video.bvid}-${b.start}`, bvid:P.video.bvid, page:+$('chPage').value || 1, start:b.start, end:b.end,
+    key:$('keySel').value, mode:$('modeSel').value, progression:seq, accept:[], title:P.video.title, artist:P.video.author,
+    verified:!$('hostPlays').checked, source:'live'};
+  hostStart(song, !$('hostPlays').checked || G.solo ? !$('hostPlays').checked && !G.solo : false);
+}
+function randomFromBank(){
+  const pool = playable();
+  if(!pool.length){ pickNote(L('题库里还没有可播放的歌。', 'The bank has no playable songs yet.'), true); return; }
+  let left = pool.filter(s => !G.used.has(s.id));
+  if(!left.length){ G.used.clear(); left = pool; }
+  const s = left[Math.floor(Math.random() * left.length)];
+  G.used.add(s.id);
+  hostStart(s, false);   // nobody has seen a bank song's answer, so the host plays too
+}
+async function saveBank(){
+  const s = G.song; if(!s) return;
+  $('saveBank').disabled = true;
+  try{
+    const r = await fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({save:s})});
+    if(!r.ok) throw 0;
+    const j = await r.json(); SONGS.push(j.song); setMsg(L('已存进题库。', 'Saved to the bank.'));
+  }catch(e){ setMsg(L('没存上（服务器没配 Redis，或数据不合格）。', 'Couldn’t save it.'), true); }
+  $('saveBank').disabled = false; $('saveBank').hidden = true;
+}
+
+// ---------- room ----------
+function onPeers(){
+  if(!G.room) return;
+  hostWatch();
+  if(!G.host){
+    const h = hostPeer(), hp = h && h.presence;
+    if(hp){
+      if(hp.board && typeof hp.board === 'object') G.board = hp.board;
+      if(hp.round > 0 && hp.round !== G.round && hp.q && typeof hp.q.bvid === 'string'){
+        startRound(hp.round, hp.q);
+        if(hp.phase === 'reveal'){ G.song = hp.song; G.last = hp.last; G.done = true; reveal(); }   // joined after the reveal
+      } else if(hp.round === G.round && hp.phase === 'reveal' && G.phase === 'play' && hp.song){ G.song = hp.song; G.last = hp.last; reveal(); }
+    }
+  }
+  if(G.host) hostCheck();
+  render();
+}
+// The host leaves: after 3 s the remaining player with the smallest id takes over and keeps the scores.
+function hostWatch(){
+  if(G.solo) return;
+  const id = myId(), hosts = others().filter(p => p.presence.role === 'host');
+  if(G.host){ if(hosts.some(h => h.peer < id)){ G.host = false; publish(); } return; }
+  if(hosts.length){ G.sawHost = true; clearTimeout(G.hostT); G.hostT = 0; return; }
+  if(G.sawHost && !G.hostT) G.hostT = setTimeout(takeOver, 3000);
+}
+function takeOver(){
+  G.hostT = 0;
+  if(!G.room || G.host || hostPeer()) return;
+  if(others().some(p => p.peer < myId())){ G.hostT = setTimeout(takeOver, 3000); return; }
+  // The old host's answer is gone with them, so a song in progress ends unscored.
+  G.host = true; G.dj = false; G.phase = G.round ? 'reveal' : 'idle'; stopClip();
+  setMsg(L('房主离开了，你成为新房主，可以出下一首。', 'The host left. You are the new host; pick the next song.'));
+  publish(); render();
+}
+let unsub = () => {};
+async function enter(code, host, solo){
+  $('lobbyNote').textContent = solo ? '' : L('正在进入房间…', 'Joining…');
+  await songsReady;
+  let room;
+  try{ room = solo ? soloRoom() : await G.api.join(ROOM_PREFIX + code); }
+  catch(e){ $('lobbyNote').textContent = L('没能进入房间，请稍后再试。', 'Couldn’t join the room. Try again later.'); return; }
+  Object.assign(G, {room, solo, code, host, round:0, q:null, song:null, phase:'idle', dj:false, board:{}, last:null, tries:[], done:false, cur:[], sawHost:host, used:new Set(), offline:false});
+  const off1 = room.onPeers(onPeers);
+  let t = 0;
+  const off2 = room.onConnection(c => { clearTimeout(t); if(c){ if(G.offline){ G.offline = false; publish(); render(); } } else t = setTimeout(() => { G.offline = true; render(); }, 2000); });
+  unsub = () => { off1(); off2(); clearTimeout(t); };
+  $('lobbyNote').textContent = '';
+  $('hostPlays').checked = solo;
+  setMsg(solo ? L('从题库随机一首，或搜一首歌。', 'Take a random song from the bank, or search for one.') : host ? L('房间已创建，把房间号发给朋友，然后在下面出第一首。', 'Room created. Share the code, then pick the first song below.') : L('已加入，等房主出题…', 'Joined. Waiting for the host…'));
+  publish(); render();
+}
+function leave(){
+  unsub(); unsub = () => {};
+  stopClip(); clearTimeout(G.hostT);
+  const r = G.room; G.room = null; G.phase = 'idle'; G.round = 0;
+  if(r) r.leave().catch(() => {});
+  render();
+}
+
+// ---------- keyboard and chord playback (grand piano samples, one every 3 semitones) ----------
+const SAMPLE_MIDI = Array.from({length:21}, (_, i) => 30 + i * 3);
+let AC = null; const SAMPLES = {};
+function audio(){
+  if(!AC){ AC = new (window.AudioContext || window.webkitAudioContext)(); }
+  if(AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function sample(m){
+  const s = SAMPLE_MIDI.reduce((a, b) => Math.abs(b - m) < Math.abs(a - m) ? b : a);
+  if(!SAMPLES[s]) SAMPLES[s] = fetch(`/samples/grand/${s}.mp3`).then(r => r.arrayBuffer()).then(b => new Promise((ok, no) => audio().decodeAudioData(b, ok, no))).catch(() => null);
+  return SAMPLES[s].then(buf => ({buf, rate:2 ** ((m - s) / 12)}));
+}
+async function note(m, when = 0, dur = 1.4, vol = 0.6){
+  const ctx = audio(), {buf, rate} = await sample(m);
+  if(!buf) return;
+  const src = ctx.createBufferSource(), g = ctx.createGain(), t = Math.max(ctx.currentTime, when || ctx.currentTime);
+  src.buffer = buf; src.playbackRate.value = rate;
+  g.gain.setValueAtTime(vol, t); g.gain.setTargetAtTime(0, t + dur, 0.15);
+  src.connect(g).connect(ctx.destination); src.start(t); src.stop(t + dur + 1);
+  const el = $('kb').querySelector(`[data-m="${m}"]`);
+  if(el){ setTimeout(() => el.classList.add('on'), Math.max(0, (t - ctx.currentTime) * 1000)); setTimeout(() => el.classList.remove('on'), Math.max(0, (t - ctx.currentTime + dur) * 1000)); }
+}
+// MIDI notes for a numeral in a key: bass root around C2–B2, triad around C3–B4
+function voicing(key, rn){
+  const m = RN_RE.exec(norm(rn)), tonic = pcOf(key);
+  if(!m || tonic < 0) return [];
+  const root = (tonic + DEG[m[2].toUpperCase()] + (m[1] === 'b' ? -1 : m[1] === '#' ? 1 : 0) + 12) % 12;
+  const iv = m[3] === '°' ? [0, 3, 6] : m[3] === '+' ? [0, 4, 8] : m[2] === m[2].toLowerCase() ? [0, 3, 7] : [0, 4, 7];
+  const r = 48 + (root >= 7 ? root - 12 : root) + 12;
+  return [r - 24 + 12, ...iv.map(x => r + x)].map(x => x);
+}
+function playChord(rn, when, dur){
+  const key = G.q && G.q.key; if(!key) return;
+  const ctx = audio(), t = when || ctx.currentTime + 0.02;
+  voicing(key, rn).forEach((m, i) => note(m, t + i * 0.012, dur || 1.2, i ? 0.45 : 0.55));
+}
+function playSeq(seq){
+  const ctx = audio(); let t = ctx.currentTime + 0.05;
+  seq.forEach(rn => { playChord(rn, t, 0.85); t += 0.9; });
+}
+function buildKeyboard(){
+  const kb = $('kb'); kb.innerHTML = '';
+  const LO = 48, HI = 72, whites = [];
+  for(let m = LO; m < HI; m++) if(![1,3,6,8,10].includes(m % 12)) whites.push(m);
+  const ww = 100 / whites.length;
+  whites.forEach(m => { const k = document.createElement('div'); k.className = 'w'; k.dataset.m = m; if(m % 12 === 0) k.textContent = 'C' + (m / 12 - 1); kb.appendChild(k); });
+  for(let m = LO; m < HI; m++) if([1,3,6,8,10].includes(m % 12)){
+    const k = document.createElement('div'); k.className = 'b'; k.dataset.m = m;
+    const left = whites.indexOf(m - 1) + 1;
+    k.style.left = `calc(${left * ww}% - ${ww * 0.3}%)`; k.style.width = (ww * 0.6) + '%';
+    kb.appendChild(k);
+  }
+  kb.addEventListener('pointerdown', e => { const k = e.target.closest('[data-m]'); if(k){ e.preventDefault(); note(+k.dataset.m); } });
+}
+
+// ---------- rendering ----------
+function setMsg(t, bad){ $('msg').textContent = t; $('msg').className = 'note' + (bad ? ' bad' : ''); }
+function render(){
+  const live = !!G.room;
+  $('lobby').hidden = live; $('live').hidden = !live; $('board').hidden = !live || G.solo;
+  $('game').hidden = !live || !G.round;
+  $('pick').hidden = !live || !G.host || G.phase === 'play';
+  if(!live) return;
+  const ps = others();
+  $('roomLbl').innerHTML = '';
+  if(!G.solo){ $('roomLbl').append(L('房间 ', 'Room ')); const c = document.createElement('span'); c.className = 'code'; c.textContent = G.code; $('roomLbl').append(c); }
+  else $('roomLbl').textContent = L('练习', 'Practice');
+  $('status').innerHTML = G.solo ? '' : G.offline ? '<span class="dot"></span>' + L('正在重连…', 'Reconnecting…') :
+    !G.host && !hostPeer() ? '<span class="dot"></span>' + L('房主不在', 'No host') : ps.length ? L(`${ps.length + 1} 人`, `${ps.length + 1} players`) : '<span class="dot"></span>' + L('等人加入…', 'Waiting for players…');
+  $('roundLbl').textContent = G.round ? L(`第 ${G.round} 首`, `Song ${G.round}`) : '';
+  $('next').hidden = true;
+  $('endNow').hidden = !G.host || G.phase !== 'play';
+  // answer area
+  const n = G.q ? G.q.n : 0, canEdit = G.phase === 'play' && !G.done && !!G.q;
+  const k = G.q && /^[A-G][b#]?$/.test(G.q.key) ? G.q.key : '';
+  $('keyHint').textContent = !n ? '' : (k ? L(`${k} ${G.q.mode === 'minor' ? '小调' : '大调'} · `, `Key of ${k} ${G.q.mode === 'minor' ? 'minor' : 'major'} · `) : '') + L(`${n} 个和弦`, `${n} chords`);
+  const slots = $('slots'); slots.innerHTML = '';
+  for(let i = 0; i < n; i++){
+    const d = document.createElement('div');
+    d.className = 'slot' + (G.cur[i] ? ' f' : '') + (canEdit && i === G.cur.length ? ' cur' : '');
+    d.textContent = G.cur[i] ? show(G.cur[i]) : ''; slots.appendChild(d);
+  }
+  [['pal', MAIN], ['palExt', EXT]].forEach(([id, list]) => {
+    const box = $(id); box.innerHTML = '';
+    list.forEach(rn => { const b = document.createElement('button'); b.type = 'button'; b.textContent = show(rn); b.disabled = !canEdit;
+      b.onclick = () => { if($('sound').checked) playChord(rn); if(G.cur.length < n){ G.cur.push(rn); render(); } }; box.appendChild(b); });
+  });
+  $('back').disabled = $('clear').disabled = !canEdit || !G.cur.length;
+  $('submit').disabled = !canEdit || G.cur.length !== n;
+  $('replay').disabled = G.phase !== 'play' || !G.q;
+  $('hearMine').disabled = !G.q || !(G.cur.length || G.tries.length);
+  const tr = $('tries'); tr.innerHTML = '';
+  G.tries.forEach(t => { const d = document.createElement('div'); d.className = t.ok ? 'ok' : 'bad'; d.textContent = t.seq.map(show).join(' – ') + (t.ok ? ' ✓' : ''); tr.appendChild(d); });
+  $('random').disabled = !playable().length;
+  renderBoard(ps);
+}
+function renderBoard(ps){
+  const me = myId(), here = new Map(ps.map(p => [p.peer, p]));
+  const ids = new Set([me, ...ps.map(p => p.peer), ...Object.keys(G.board)]);
+  const hp = hostPeer();
+  const rows = [...ids].map(id => {
+    const b = G.board[id] || {pts:0}, p = here.get(id);
+    const name = id === me ? myNick() : p ? nameOf(p) : (b.name || L('玩家', 'Player'));
+    const pr = id === me ? {round:G.round, done:G.done, tries:G.tries} : p ? p.presence : null;
+    const isDj = G.phase === 'play' && ((id === me && G.host && G.dj) || (p && p === hp && p.presence.dj));
+    const st = isDj ? 'dj' : !pr || pr.round !== G.round || G.phase !== 'play' ? '' : pr.done ? ((pr.tries || []).some(t => t.ok) ? 'ok' : 'out') : (pr.tries || []).length ? 'try' : 'listen';
+    return {id, name, pts:b.pts || 0, gone:id !== me && !p, st};
+  }).filter(r => !r.gone || r.pts).sort((a, b) => b.pts - a.pts);
+  const box = $('lb'); box.innerHTML = '';
+  rows.forEach(r => {
+    const el = document.createElement('div'); el.className = 'lbr' + (r.id === me ? ' me' : '') + (r.gone ? ' gone' : '');
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = r.name;
+    if(r.id === me || r.gone){ const t = document.createElement('small'); t.textContent = r.id === me ? L('你', 'you') : L('已离开', 'left'); nm.appendChild(t); }
+    const st = document.createElement('span'); st.className = 'st' + (r.st === 'ok' ? ' ok' : '');
+    st.textContent = {dj:L('出题中', 'picked this one'), ok:L('已答对', 'got it'), out:L('次数用完', 'out of tries'), try:L('作答中', 'answering'), listen:L('在听', 'listening'), '':''}[r.st];
+    const sc = document.createElement('span'); sc.className = 'sc'; sc.textContent = r.pts;
+    el.append(nm, st, sc); box.appendChild(el);
+  });
+}
+function applyLang(){
+  document.documentElement.lang = LANG === 'en' ? 'en' : 'zh-CN';
+  document.title = L('听歌猜和弦 · Chordle', 'Name That Progression · Chordle');
+  document.querySelectorAll('[data-t]').forEach(el => { const v = T[el.dataset.t]; if(v) el.textContent = v[LANG === 'en' ? 1 : 0]; });
+  $('langBtn').textContent = LANG === 'en' ? '中文' : 'EN';
+  $('codeIn').placeholder = L('房间号', 'Code');
+  $('q').placeholder = L('歌名、歌手…', 'Song, artist…');
+  $('ansIn').placeholder = L('级数，例如 I - V - vi - IV', 'Numerals, e.g. I - V - vi - IV');
+  const mo = $('modeSel').options; mo[0].textContent = L('大调', 'major'); mo[1].textContent = L('小调', 'minor');
+  render();
+}
+
+// ---------- wiring ----------
+KEYS.forEach(k => { const o = document.createElement('option'); o.value = o.textContent = k; $('keySel').appendChild(o); });
+$('langBtn').onclick = () => { LANG = LANG === 'en' ? 'zh' : 'en'; try{ localStorage.setItem('chordle:lang', LANG); }catch(e){} applyLang(); };
+$('create').onclick = () => enter(String(1000 + Math.floor(Math.random() * 9000)), true, false);
+$('join').onclick = () => {
+  const c = $('codeIn').value.replace(/\D/g, '');
+  if(!/^\d{4}$/.test(c)){ $('lobbyNote').textContent = L('房间号是 4 位数字。', 'Room codes are 4 digits.'); return; }
+  enter(c, false, false);
+};
+$('codeIn').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); $('join').click(); } });
+$('solo').onclick = () => enter('', true, true);
+$('endNow').onclick = () => hostCheck(true);
+$('leave').onclick = leave;
+$('replay').onclick = () => playClip(false);
+$('back').onclick = () => { G.cur.pop(); render(); };
+$('clear').onclick = () => { G.cur = []; render(); };
+$('submit').onclick = submit;
+$('search').onclick = doSearch;
+$('q').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); doSearch(); } });
+$('random').onclick = randomFromBank;
+$('audition').onclick = audition;
+$('transcribe').onclick = transcribe;
+$('chStart').onchange = $('chLen').onchange = () => { if(P.chords) fillAnswer(true); };
+$('chPage').onchange = () => { P.chords = null; $('ansIn').value = ''; $('answerBox').hidden = true; };
+$('keySel').onchange = $('modeSel').onchange = () => fillAnswer(false);
+$('ansIn').oninput = () => { P.segs = null; checkAnswer(); };
+$('hostPlays').onchange = () => { $('answerBox').hidden = $('hostPlays').checked && !!P.chords; };
+$('go').onclick = go;
+$('saveBank').onclick = saveBank;
+$('hearMine').onclick = () => playSeq(G.cur.length ? G.cur : (G.tries.length ? G.tries[G.tries.length - 1].seq : []));
+buildKeyboard();
+document.addEventListener('keydown', e => {
+  if(e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || G.phase !== 'play') return;
+  if(e.key === 'Enter'){ e.preventDefault(); submit(); }
+  else if(e.key === 'Backspace'){ e.preventDefault(); G.cur.pop(); render(); }
+  else if(/^[1-7]$/.test(e.key) && G.q && G.cur.length < G.q.n && !G.done){ if($('sound').checked) playChord(MAIN[+e.key - 1]); G.cur.push(MAIN[+e.key - 1]); render(); }
+});
+setInterval(() => { if(G.host) hostCheck(); }, 1000);
+try{ $('nick').value = cleanNick(localStorage.getItem('chordle:nick')); }catch(e){}
+$('nick').addEventListener('input', () => { try{ localStorage.setItem('chordle:nick', cleanNick($('nick').value)); }catch(e){} });
+applyLang();
+songsReady.then(render);
+(async () => {
+  const set = (ok, note) => { ['create', 'join', 'codeIn'].forEach(id => $(id).disabled = !ok); $('lobbyNote').textContent = note; };
+  set(false, L('正在连接…', 'Connecting…'));
+  let api = null;
+  try{ api = window.claude && window.claude.use ? await window.claude.use('room') : null; }catch(e){ api = null; }
+  if(!api){ set(false, window.CHORDLE_OFFLINE_NOTE ? L(window.CHORDLE_OFFLINE_NOTE, 'Online play isn’t set up yet (the server has no Redis). You can still practice alone.') : L('这个打开方式不支持联机，可以一个人练习。', 'Online play isn’t available here. You can still practice alone.')); return; }
+  G.api = api; set(true, '');
+})();
+})();
+</script>
+</body>
+</html>
