@@ -3,7 +3,8 @@
 //
 //   GET /api/audio?bvid=BV1xxxxxxxxx[&page=2]   → the audio track (audio/mp4, AAC), lowest bitrate Bilibili offers
 //   GET /api/audio?bvid=...&info=1              → {bvid, page, cid, title, duration, bandwidth, codecs} without the audio
-//   GET /api/audio?bvid=...&urls=1              → the same plus {urls}: Bilibili's own CDN addresses for the track.
+//   GET /api/audio?bvid=...&urls=1              → the same plus {urls, segment}: Bilibili's own CDN addresses for the
+//     track and the byte ranges of its DASH init section and segment index, so the page can read just one clip.
 //     The page tries these first and reads the audio straight from Bilibili (some mirrors allow that);
 //     streaming through this function is only the fallback.
 // Nothing is written to disk or cached here: the audio passes through in memory, and responses are no-store.
@@ -55,7 +56,10 @@ module.exports = async (req, res) => {
   const urls = [track.baseUrl || track.base_url, ...(track.backupUrl || track.backup_url || [])].filter(Boolean);
   res.setHeader('Cache-Control', 'no-store');
   if (q.info !== undefined) return res.json(info);
-  if (q.urls !== undefined) return res.json({ ...info, urls });
+  // DASH index: byte range of the init section and of the segment index (sidx), so the page can read just a clip
+  const sb = track.segment_base || track.SegmentBase || {};
+  const segment = { init: sb.initialization || sb.Initialization || null, index: sb.index_range || sb.indexRange || null };
+  if (q.urls !== undefined) return res.json({ ...info, urls, segment });
 
   const tried = [];
   for (const u of urls) {

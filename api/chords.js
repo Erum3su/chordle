@@ -19,6 +19,8 @@ const CHORDS_TTL_S = 90 * 24 * 3600;
 const BANK = 'chordle:bank';
 const BANK_MAX = 2000;
 
+// Results for one clip (the page analyses only the chosen stretch) are cached under its whole seconds.
+const clipKey = o => (Number(o.end) > Number(o.start) && Number(o.start) >= 0) ? `:${Math.round(o.start)}-${Math.round(o.end)}` : '';
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f]/g, '').slice(0, n);
 
 module.exports = async (req, res) => {
@@ -52,18 +54,19 @@ module.exports = async (req, res) => {
 
     // A page that worked the chords out itself (chord-recog.js) offers them for the cache. First one wins.
     if (body.cache) {
-      const c = body.cache, page = Math.max(1, Number(c.page) || 1);
+      const c = body.cache, page = Math.max(1, Number(c.page) || 1), span = clipKey(c);
       if (!BV_RE.test(c.bvid) || !Array.isArray(c.chords) || !c.chords.length || c.chords.length > 5000) return res.status(400).json({ error: 'bad_request' });
       if (!hasRedis()) return res.status(503).json({ error: 'not_configured' });
       const chords = c.chords.filter(x => Array.isArray(x) && x.length >= 3 && Number(x[1]) > Number(x[0])).map(x => [Number(x[0]), Number(x[1]), clean(x[2], 16)]);
       const result = { bvid: c.bvid, page, key: KEY_RE.test(c.key) ? c.key : null, mode: c.mode === 'minor' ? 'minor' : 'major', chords, by: c.engine === 'essentia' ? 'essentia' : 'browser' };
-      await redis([['SET', `chordle:chords:${c.bvid}:${page}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
+      if (span) Object.assign(result, { start: Number(c.start), end: Number(c.end) });
+      await redis([['SET', `chordle:chords:${c.bvid}:${page}${span}`, JSON.stringify(result), 'EX', CHORDS_TTL_S, 'NX']]);
       return res.json({ ok: true });
     }
 
     const page = Math.max(1, Number(body.page) || 1);
     if (!BV_RE.test(body.bvid)) return res.status(400).json({ error: 'bad_bvid' });
-    const ck = `chordle:chords:${body.bvid}:${page}`;
+    const ck = `chordle:chords:${body.bvid}:${page}${clipKey(body)}`;
     if (hasRedis()) {
       const [hit] = await redis([['GET', ck]]);
       if (hit) { try { return res.json({ ...JSON.parse(hit), cached: true }); } catch (e) {} }
