@@ -585,8 +585,8 @@ async function getChords(bvid, page, cid, note){
   const AC = window.AudioContext || window.webkitAudioContext, ctx = new AC();
   const buf = await new Promise((ok, no) => { const p = ctx.decodeAudioData(bytes, ok, no); if(p && p.catch) p.catch(no); });
   ctx.close && ctx.close();
-  const res = await window.ChordRecog.recognize(buf);
-  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, cached:false};
+  const res = await window.ChordRecog.recognize(buf, k => note(L(`正在识别和弦… ${Math.round(k * 100)}%`, `Working out the chords… ${Math.round(k * 100)}%`)));
+  const out = {bvid, page, key:res.key, mode:res.mode, chords:res.chords, engine:res.engine, cached:false};
   fetch('/api/chords', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cache:out})}).catch(() => {});
   return out;
 }

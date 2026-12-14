@@ -8,7 +8,7 @@
 - `rhythm.html`：节奏训练，看节奏谱跟着节拍器按出来（主页“模式”栏里有入口）
 - `piano.html`：弹钢琴，自由弹奏（触屏、电脑键盘、MIDI 键盘都行，可开关延音），主页“模式”栏里有入口
 - `songs.html`：听歌猜和弦，房主搜 B 站的歌、选一段，大家听同一段猜和弦级数，最先答对的人加分（主页“模式”栏里有入口）
-- `chord-recog.js`：浏览器里的和弦识别（色度特征 + 三和弦模板 + Viterbi 平滑，无依赖）
+- `chord-recog.js`：浏览器里的和弦识别，用 Essentia.js（WebAssembly，`vendor/essentia/`，AGPL-3.0 许可）的 HPCP + ChordsDetection + KeyExtractor；Essentia 加载失败时退回内置的简易模板匹配
 - `data/songs.json`：听歌猜和弦的预置题库
 - `api/audio.js`：查 B 站音轨的 CDN 地址（`&urls=1`），页面优先直接从 B 站读音频；读不到时由这里转发（`/api/audio?bvid=BV…&page=1`）。音频只在内存里过一遍，不落盘、不缓存；只处理 15 分钟以内的视频
 - `api/bili.js`：B 站搜索和视频信息转发（`/api/bili?q=…`、`/api/bili?bvid=…`）
